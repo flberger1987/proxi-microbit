@@ -17,6 +17,9 @@
 #include <zephyr/drivers/gpio.h>
 
 #include "ir_sensors.h"
+#include "ir_range.h"
+#include "ir_profile.h"
+#include "nav_core.h"
 #include "robot_state.h"
 
 /* ============================================================================
@@ -26,21 +29,15 @@
 /* ADC configuration for nRF52833 */
 #define ADC_NODE            DT_NODELABEL(adc)
 #define ADC_RESOLUTION      12              /* 12-bit resolution (0-4095) */
-#define ADC_GAIN            ADC_GAIN_4      /* 4x gain for 0-0.15V range (maximum!) */
+#define ADC_GAIN            ADC_GAIN_4      /* initial range, 0..150 mV */
 #define ADC_REFERENCE       ADC_REF_INTERNAL /* Internal 0.6V reference */
 #define ADC_ACQUISITION_TIME ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 40)
-#define ADC_OVERSAMPLING    4               /* 16x oversampling (2^4) for noise reduction */
+#define ADC_OVERSAMPLING    2               /* 4x per read, keep OFF/ON/OFF close */
 
 /* Sensor channels (nRF52833 AIN channels) */
 #define IR_LEFT_CHANNEL     0   /* AIN0 = P0.02 = micro:bit P0 */
 #define IR_RIGHT_CHANNEL    1   /* AIN1 = P0.03 = micro:bit P1 */
-#define IR_EXTRA_CHANNEL    2   /* AIN2 = P0.04 = micro:bit P2 */
-
-/* Possible IR LED enable pins (accent pins P8, P12) */
-#define IR_LED_ENABLE_P8    DT_NODELABEL(gpio0)  /* P8 = P0.10 */
-#define IR_LED_PIN_P8       10
-#define IR_LED_ENABLE_P12   DT_NODELABEL(gpio0)  /* P12 = P0.12 */
-#define IR_LED_PIN_P12      12
+#define IR_LED_PIN 12  /* P12, active-high */
 
 /* Thread configuration */
 #define IR_THREAD_STACK_SIZE 1536  /* Increased for stability */
@@ -65,12 +62,9 @@
 #define DEFAULT_THRESHOLD   15      /* 15% threshold (~560) for detection */
 
 /*
- * IR raw-to-distance calibration (Least Squares Fit)
+ * IR raw-to-distance calibration (4x gain equivalent)
  * Measured data points:
  *   55cm=100, 35cm=350, 25cm=1050, 18cm=3000, 10cm=4000
- *
- * Power-law model: raw = A / d^n  =>  d = (A / raw)^(1/n)
- * Fitted: A ≈ 1,200,000, n ≈ 2.3, 1/n ≈ 0.435
  *
  * For integer math, use lookup table with linear interpolation.
  */
@@ -119,10 +113,6 @@ static k_tid_t ir_thread_id;
  * ============================================================================ */
 
 static const struct device *gpio0_dev;
-
-/* Test both P8 and P12 as potential IR LED enable pins */
-static const uint8_t ir_led_pins[] = {10, 12};  /* P0.10 (P8), P0.12 (P12) */
-#define NUM_IR_LED_PINS ARRAY_SIZE(ir_led_pins)
 
 /* GPIO test mode - all possible edge connector pins */
 struct gpio_test_pin {
@@ -176,21 +166,12 @@ static struct adc_channel_cfg right_channel_cfg = {
     .input_positive = SAADC_CH_PSELP_PSELP_AnalogInput1,  /* AIN1 */
 };
 
-static struct adc_channel_cfg extra_channel_cfg = {
-    .gain = ADC_GAIN,
-    .reference = ADC_REFERENCE,
-    .acquisition_time = ADC_ACQUISITION_TIME,
-    .channel_id = IR_EXTRA_CHANNEL,
-    .input_positive = SAADC_CH_PSELP_PSELP_AnalogInput2,  /* AIN2 */
-};
-
-/* ADC sequence for reading both channels */
 static int16_t adc_buffer[2];
 static struct adc_sequence sequence = {
     .buffer = adc_buffer,
     .buffer_size = sizeof(adc_buffer),
     .resolution = ADC_RESOLUTION,
-    .oversampling = ADC_OVERSAMPLING,  /* 16x hardware oversampling */
+    .oversampling = ADC_OVERSAMPLING,
 };
 
 /* ============================================================================
@@ -260,6 +241,135 @@ static int read_adc_channel(uint8_t channel, int16_t *value)
     }
 
     return 0;
+}
+
+static volatile uint32_t last_pair_ms;
+static uint32_t published_generation, adc_generation;
+static struct ir_mode active_mode;
+
+bool ir_sensors_fresh(void)
+{
+    uint32_t stamp = last_pair_ms;
+    return stamp && ir_profile_current(published_generation) && k_uptime_get_32() - stamp <= 250;
+}
+
+static struct ir_range ranges[2];
+static struct k_spinlock packet_lock;
+static struct {
+    uint32_t timestamp;
+    uint16_t left, right, fast_left, fast_right;
+    bool valid, at_limit;
+} navigation;
+
+void ir_navigation_sample(struct nav_input *out)
+{
+    k_spinlock_key_t key = k_spin_lock(&packet_lock);
+    out->ir_ms=navigation.timestamp;
+    out->left=navigation.left;
+    out->right=navigation.right;
+    out->fast_left=navigation.fast_left;
+    out->fast_right=navigation.fast_right;
+    out->at_ir_limit=navigation.at_limit;
+    out->ir_ok=navigation.valid && !calibrating && ir_profile_current(published_generation);
+    k_spin_unlock(&packet_lock,key);
+}
+static struct ir_adc_packet last_packet = { .magic = 0xad };
+
+void ir_sensors_get_adc(struct ir_adc_packet *packet)
+{
+    k_spinlock_key_t key = k_spin_lock(&packet_lock);
+    *packet = last_packet;
+    if (!ir_profile_current(adc_generation))packet->valid=0;
+    k_spin_unlock(&packet_lock, key);
+}
+
+static bool configure_range(struct adc_channel_cfg *cfg, uint8_t level)
+{
+    static const enum adc_gain gain[IR_RANGE_COUNT] = {
+        ADC_GAIN_4, ADC_GAIN_2, ADC_GAIN_1, ADC_GAIN_1_2, ADC_GAIN_1_4, ADC_GAIN_1_6
+    };
+    if (cfg->gain == gain[level]) return true;
+    struct adc_channel_cfg next = *cfg;
+    next.gain = gain[level];
+    if (adc_channel_setup(adc_dev, &next)) return false;
+    *cfg = next;
+    return true;
+}
+
+/* Same channel order and settling delay in all three phases. P12 is shared. */
+static bool read_phase(bool lit, int16_t pair[2])
+{
+    if (gpio_pin_set(gpio0_dev, IR_LED_PIN, lit)) return false;
+    k_usleep(active_mode.settle_us);
+    return !read_adc_channel(IR_LEFT_CHANNEL, &pair[IR_LEFT]) &&
+           !read_adc_channel(IR_RIGHT_CHANNEL, &pair[IR_RIGHT]);
+}
+
+/* Keep the same gain throughout a burst. Any clipped phase invalidates
+ * the complete burst, including the opposite channel. The OFF sample after
+ * each pulse is the reference preceding the next pulse. */
+static bool modulated(int16_t before[2], int16_t on[2], int16_t after[2])
+{
+    int16_t off[2], pulse[2], next[2];
+    unsigned sums[3][2]={{0}};
+    int16_t peak[2]={0};
+    unsigned n=active_mode.cycles;
+    if(!read_phase(false,off))return false;
+    for(unsigned j=0;j<n;j++){
+        if(!read_phase(true,pulse)||!read_phase(false,next))return false;
+        for(int k=0;k<2;k++){
+            sums[0][k]+=off[k];sums[1][k]+=pulse[k];sums[2][k]+=next[k];
+            peak[k]=MAX(peak[k],MAX(off[k],MAX(pulse[k],next[k])));
+            off[k]=next[k];
+        }
+    }
+    for(int k=0;k<2;k++){
+        before[k]=(sums[0][k]+n/2)/n;
+        on[k]=(sums[1][k]+n/2)/n;
+        after[k]=(sums[2][k]+n/2)/n;
+        if(peak[k]>=4095)on[k]=4095;
+    }
+    return true;
+}
+
+static bool reflected_pair(int16_t *left, int16_t *right)
+{
+    if (robot_get_state() == ROBOT_STATE_OTA) return false;
+    struct ir_adc_packet packet = { .magic = 0xad };
+    int16_t before[2], on[2], after[2], value[2];
+    /* Each retry re-reads both sensors. Never subtract across range changes. */
+    for (int attempt = 0; attempt < (active_mode.cycles==4?2:4); attempt++) {
+        packet.valid = 0;
+        if (!configure_range(&left_channel_cfg, ranges[0].level) ||
+            !configure_range(&right_channel_cfg, ranges[1].level) ||
+            !modulated(before,on,after)) {
+            gpio_pin_set(gpio0_dev, IR_LED_PIN, 0);
+            break;
+        }
+        bool retry = false;
+        for (int i = 0; i < 2; i++) {
+            packet.range[i] = ranges[i].level;
+            packet.before[i] = before[i];
+            packet.on[i] = on[i];
+            packet.after[i] = after[i];
+            if (ir_reduce(&ranges[i], before[i], on[i], after[i], &value[i])) {
+                packet.valid |= BIT(i);
+            } else if (ranges[i].level != packet.range[i]) {
+                retry = true;
+            }
+        }
+        if (!retry) break;
+    }
+    packet.timestamp = k_uptime_get_32();
+    k_spinlock_key_t key = k_spin_lock(&packet_lock);
+    adc_generation=active_mode.generation;
+    last_packet = packet;
+    if (packet.valid != 3) navigation.valid = false;
+    k_spin_unlock(&packet_lock, key);
+    if (packet.valid != 3) return false;
+    *left = value[0];
+    *right = value[1];
+    return true;
 }
 
 /**
@@ -347,23 +457,17 @@ static void ir_thread_fn(void *p1, void *p2, void *p3)
     ARG_UNUSED(p2);
     ARG_UNUSED(p3);
 
-    int16_t p0_off, p1_off, p2_off;
-    int16_t p0_on, p1_on, p2_on;
+    int16_t ir_left_raw, ir_right_raw;
     struct obstacle_info info;
     static bool prev_left = false, prev_right = false;
 
-    ARG_UNUSED(p2_off);
-    ARG_UNUSED(p2_on);
-
     printk("IR sensor thread started (P12=LED enable, P0/P1=sensors)\n");
-
-    /* P12 is the IR LED enable pin - active-HIGH */
-    #define IR_LED_PIN 12
 
     /*
      * Startup bias calibration: measure idle level with no obstacles
      * This runs once at boot before the main loop
      */
+    ir_profile_snapshot(&active_mode);
     if (!bias_calibrated) {
         int32_t sum_left = 0, sum_right = 0;
         int valid_samples = 0;
@@ -371,26 +475,11 @@ static void ir_thread_fn(void *p1, void *p2, void *p3)
         printk("IR: Calibrating bias (keep sensors clear)...\n");
 
         for (int i = 0; i < BIAS_CAL_SAMPLES; i++) {
-            /* Read with IR LEDs off */
-            gpio_pin_set(gpio0_dev, IR_LED_PIN, 0);
-            k_usleep(100);
-            read_adc_channel(IR_LEFT_CHANNEL, &p0_off);
-            read_adc_channel(IR_RIGHT_CHANNEL, &p1_off);
-
-            /* Read with IR LEDs on */
-            gpio_pin_set(gpio0_dev, IR_LED_PIN, 1);
-            k_usleep(200);
-            read_adc_channel(IR_LEFT_CHANNEL, &p0_on);
-            read_adc_channel(IR_RIGHT_CHANNEL, &p1_on);
-
-            gpio_pin_set(gpio0_dev, IR_LED_PIN, 0);
-
-            int16_t diff_left = p0_on - p0_off;
-            int16_t diff_right = p1_on - p1_off;
-
-            if (diff_left >= 0 && diff_right >= 0) {
-                sum_left += diff_left;
-                sum_right += diff_right;
+            /* Never learn a nearby obstacle as the zero point. */
+            if (reflected_pair(&ir_left_raw, &ir_right_raw) &&
+                ir_left_raw < ir_cal_table[0].raw && ir_right_raw < ir_cal_table[0].raw) {
+                sum_left += ir_left_raw;
+                sum_right += ir_right_raw;
                 valid_samples++;
             }
 
@@ -408,37 +497,22 @@ static void ir_thread_fn(void *p1, void *p2, void *p3)
         /* Note: Proximity beeping disabled - display blink used instead (see main.c) */
     }
 
+    int64_t next_sample = k_uptime_get();
     while (1) {
-        k_msleep(IR_SAMPLE_INTERVAL_MS);
-
-        /* Note: Thread is suspended during OTA via k_thread_suspend() */
-
-        /* Step 1: Read ADC with IR LEDs OFF (P12=LOW) */
-        gpio_pin_set(gpio0_dev, IR_LED_PIN, 0);  /* OFF = LOW */
-        k_usleep(100);  /* Settle time */
-
-        read_adc_channel(IR_LEFT_CHANNEL, &p0_off);
-        read_adc_channel(IR_RIGHT_CHANNEL, &p1_off);
-        read_adc_channel(IR_EXTRA_CHANNEL, &p2_off);
-
-        /* Step 2: Turn on IR LEDs (P12=HIGH) */
-        gpio_pin_set(gpio0_dev, IR_LED_PIN, 1);  /* ON = HIGH */
-        k_usleep(200);  /* LED warm-up time */
-
-        read_adc_channel(IR_LEFT_CHANNEL, &p0_on);
-        read_adc_channel(IR_RIGHT_CHANNEL, &p1_on);
-        read_adc_channel(IR_EXTRA_CHANNEL, &p2_on);
-
-        /* Turn off to save power (P12=LOW) */
-        gpio_pin_set(gpio0_dev, IR_LED_PIN, 0);
-
-        /* Calculate reflected IR (difference = ON - ambient) */
-        int16_t ir_left_raw = p0_on - p0_off;
-        int16_t ir_right_raw = p1_on - p1_off;
-
-        /* Clamp to positive values */
-        if (ir_left_raw < 0) ir_left_raw = 0;
-        if (ir_right_raw < 0) ir_right_raw = 0;
+        next_sample = MAX(next_sample + IR_SAMPLE_INTERVAL_MS, k_uptime_get());
+        k_sleep(K_TIMEOUT_ABS_MS(next_sample));
+        ir_profile_snapshot(&active_mode);
+        if (!reflected_pair(&ir_left_raw, &ir_right_raw)) continue;
+        if (!ir_profile_current(active_mode.generation)) continue;
+        bool wide = active_mode.calibrated && active_mode.curve.first_mm;
+        if (wide) {
+            ir_left_raw = ranges[0].eighth_mv;
+            ir_right_raw = ranges[1].eighth_mv;
+        }
+        if (!ir_sensors_fresh()) {
+            lp_initialized = false;
+            kalman_initialized = false;
+        }
 
         /*
          * Apply low-pass filter (10Hz cutoff, IIR 1st order)
@@ -462,8 +536,8 @@ static void ir_thread_fn(void *p1, void *p2, void *p3)
         int16_t ir_right_filt = lp_right_state >> 8;
 
         /* Subtract bias (idle level calibrated at startup) */
-        int16_t ir_left = ir_left_filt - bias_left;
-        int16_t ir_right = ir_right_filt - bias_right;
+        int16_t ir_left = ir_left_filt - (wide ? 0 : bias_left);
+        int16_t ir_right = ir_right_filt - (wide ? 0 : bias_right);
         if (ir_left < 0) ir_left = 0;
         if (ir_right < 0) ir_right = 0;
 
@@ -475,8 +549,12 @@ static void ir_thread_fn(void *p1, void *p2, void *p3)
          * Convert raw IR to distance in mm
          * Then apply Kalman filter for smoothing
          */
-        float left_mm_raw = (float)raw_to_mm((uint16_t)ir_left);
-        float right_mm_raw = (float)raw_to_mm((uint16_t)ir_right);
+        /* Calibrated tables use absolute gain-normalized counts, including
+         * their measured idle offset. Never subtract the startup bias twice. */
+        float left_mm_raw = active_mode.calibrated ?
+            ir_calibrated_mm(&active_mode.curve,0,ir_left_filt) : raw_to_mm(ir_left);
+        float right_mm_raw = active_mode.calibrated ?
+            ir_calibrated_mm(&active_mode.curve,1,ir_right_filt) : raw_to_mm(ir_right);
 
         if (!kalman_initialized) {
             kalman_left_d = left_mm_raw;
@@ -489,6 +567,27 @@ static void ir_thread_fn(void *p1, void *p2, void *p3)
         /* Apply Kalman filter */
         float left_mm_filt = kalman_update_distance(&kalman_left_d, &kalman_left_p, left_mm_raw);
         float right_mm_filt = kalman_update_distance(&kalman_right_d, &kalman_right_p, right_mm_raw);
+
+        /* One coherent pair per timestamp. Use the unsmoothed reflection as
+         * a second, faster stop path without relaxing the filtered clearance. */
+        uint16_t fast_left=raw_to_mm(MAX(0,ir_left_raw-bias_left));
+        uint16_t fast_right=raw_to_mm(MAX(0,ir_right_raw-bias_right));
+        if(active_mode.calibrated){
+            fast_left=ir_calibrated_mm(&active_mode.curve,0,ir_left_raw);
+            fast_right=ir_calibrated_mm(&active_mode.curve,1,ir_right_raw);
+        }
+        last_pair_ms = k_uptime_get_32();
+        k_spinlock_key_t key = k_spin_lock(&packet_lock);
+        published_generation=active_mode.generation;
+        navigation.timestamp=last_pair_ms;
+        navigation.left=(uint16_t)left_mm_filt;
+        navigation.right=(uint16_t)right_mm_filt;
+        navigation.fast_left=fast_left;
+        navigation.fast_right=fast_right;
+        navigation.at_limit = wide && (fast_left >= active_mode.curve.last_mm ||
+                                       fast_right >= active_mode.curve.last_mm);
+        navigation.valid=true;
+        k_spin_unlock(&packet_lock,key);
 
         /* Debug output for plotting: IR,<ts>,<left_mm>,<right_mm>,<left_raw>,<right_raw>,<left_mm_raw>,<right_mm_raw> */
         if (debug_enabled) {
@@ -538,10 +637,17 @@ static void ir_thread_fn(void *p1, void *p2, void *p3)
 
 int ir_sensors_init(void)
 {
+    ir_profile_load();
     int ret;
 
     /* Get ADC device */
     adc_dev = DEVICE_DT_GET(ADC_NODE);
+#if DT_PROP_OR(ADC_NODE, zephyr_deferred_init, 0)
+    if (!device_is_ready(adc_dev)) {
+        ret = device_init(adc_dev);
+        if (ret) return ret;
+    }
+#endif
     if (!device_is_ready(adc_dev)) {
         printk("IR: ADC device not ready\n");
         return -ENODEV;
@@ -561,35 +667,13 @@ int ir_sensors_init(void)
         return ret;
     }
 
-    /* Configure extra channel (P2) */
-    ret = adc_channel_setup(adc_dev, &extra_channel_cfg);
-    if (ret < 0) {
-        printk("IR: Failed to configure extra channel: %d\n", ret);
-        return ret;
-    }
-
-    printk("IR sensors initialized (P0=AIN%d, P1=AIN%d, P2=AIN%d)\n",
-           IR_LEFT_CHANNEL, IR_RIGHT_CHANNEL, IR_EXTRA_CHANNEL);
-
-    /* Setup GPIO for IR LED enable pins (P8, P12) */
     gpio0_dev = DEVICE_DT_GET(DT_NODELABEL(gpio0));
     if (!device_is_ready(gpio0_dev)) {
         printk("IR: GPIO0 device not ready\n");
         return -ENODEV;
     }
 
-    /* Configure P8 and P12 as outputs for IR LED testing */
-    for (int i = 0; i < NUM_IR_LED_PINS; i++) {
-        ret = gpio_pin_configure(gpio0_dev, ir_led_pins[i], GPIO_OUTPUT_LOW);
-        if (ret < 0) {
-            printk("IR: Failed to configure P0.%d as output: %d\n", ir_led_pins[i], ret);
-        } else {
-            printk("IR: Configured P0.%d (P%d) as IR LED enable\n",
-                   ir_led_pins[i], ir_led_pins[i] == 10 ? 8 : 12);
-        }
-    }
-
-    return 0;
+    return gpio_pin_configure(gpio0_dev, IR_LED_PIN, GPIO_OUTPUT_LOW);
 }
 
 void ir_sensors_start_thread(void)

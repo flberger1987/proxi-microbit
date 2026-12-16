@@ -17,7 +17,6 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
 import matplotlib
-matplotlib.use('QtAgg')
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
@@ -107,8 +106,6 @@ class LogAnalysisWidget(QWidget):
 
         layout.addWidget(splitter, 1)
 
-        # Apply dark theme to figure
-        self._apply_dark_theme()
 
     def _create_header(self) -> QWidget:
         """Create the header with file selection."""
@@ -201,11 +198,6 @@ class LogAnalysisWidget(QWidget):
 
         return header
 
-    def _apply_dark_theme(self):
-        """Apply dark theme to matplotlib figure."""
-        for key, value in DARK_STYLE.items():
-            matplotlib.rcParams[key] = value
-
     def _refresh_file_list(self):
         """Refresh the list of available log files."""
         self.file_combo.clear()
@@ -240,7 +232,7 @@ class LogAnalysisWidget(QWidget):
         filename, _ = QFileDialog.getOpenFileName(
             self,
             "Select Telemetry Log",
-            str(Path.home() / "ProxiMicro"),
+            str(Path.cwd()),
             "CSV Files (*.csv);;All Files (*)"
         )
         if filename:
@@ -261,10 +253,22 @@ class LogAnalysisWidget(QWidget):
             self.df = pd.read_csv(filepath)
             self.current_file = Path(filepath)
 
-            # Convert timestamps to relative seconds
-            self.df['time_s'] = (self.df['timestamp_ms'] - self.df['timestamp_ms'].iloc[0]) / 1000
+            if self.df.empty:
+                raise ValueError("No telemetry samples")
+            # Leave gaps in plots and exclude stale observations from statistics.
+            for flag, names in (("heading_stale", ["heading", "yaw_rate"]),
+                                ("ir_stale", ["ir_left_mm", "ir_right_mm"])):
+                if flag in self.df:
+                    mask = self.df[flag].astype(str).str.lower().isin(["1", "true", "1.0"])
+                    for name in names:
+                        if name in self.df:
+                            self.df[name] = self.df[name].astype(float).mask(mask)
+            delta = self.df['timestamp_ms'].astype('int64').diff().fillna(0)
+            delta = delta.where(delta >= -2**31, delta + 2**32)
+            self.df['time_s'] = delta.clip(lower=0).cumsum() / 1000
 
-            self._update_plots()
+            with matplotlib.rc_context(DARK_STYLE):
+                self._update_plots()
             self._update_statistics()
             self.export_btn.setEnabled(True)
 
@@ -282,7 +286,7 @@ class LogAnalysisWidget(QWidget):
 
         # Filter for autonomous mode
         df = self.df
-        autonav = df[df['nav_state'].isin(['HEADING_HOLD', 'TURNING', 'SCANNING'])].copy()
+        autonav = df[df['nav_state'].isin(['HEADING_HOLD', 'TURNING', 'SCANNING', 'CHECKING', 'SETTLING', 'VERIFYING', 'PROBING', 'BLOCKED', 'SURVEYED'])].copy()
 
         # Use full data if no autonomous data
         if len(autonav) < 10:
@@ -376,7 +380,7 @@ class LogAnalysisWidget(QWidget):
             return
 
         df = self.df
-        autonav = df[df['nav_state'].isin(['HEADING_HOLD', 'TURNING'])]
+        autonav = df[df['nav_state'].isin(['HEADING_HOLD', 'TURNING', 'SCANNING', 'CHECKING', 'SETTLING', 'VERIFYING', 'PROBING', 'BLOCKED', 'SURVEYED'])]
         heading_hold = df[df['nav_state'] == 'HEADING_HOLD']
         turning = df[df['nav_state'] == 'TURNING']
 
@@ -387,7 +391,7 @@ class LogAnalysisWidget(QWidget):
         stats.append(f"")
         stats.append(f"Duration:     {df['time_s'].max():.1f}s")
         stats.append(f"Samples:      {len(df)}")
-        stats.append(f"Sample Rate:  {len(df) / max(df['time_s'].max(), 1):.1f} Hz")
+        stats.append(f"Sample Rate:  {(len(df)-1) / max(df['time_s'].max(), .001):.1f} Hz")
         stats.append(f"")
         stats.append(f"{'─'*40}")
         stats.append(f"AUTONOMOUS MODE")
@@ -396,9 +400,11 @@ class LogAnalysisWidget(QWidget):
         stats.append(f"  HEADING_HOLD: {len(heading_hold)}")
         stats.append(f"  TURNING:      {len(turning)}")
 
+        for name in ("CHECKING","SCANNING","SETTLING","VERIFYING","PROBING","BLOCKED","SURVEYED"):
+            stats.append(f"  {name}: {(df['nav_state']==name).sum()}")
         if len(heading_hold) > 10:
             # Compute heading error
-            valid = heading_hold[heading_hold['target_heading'] >= 0]
+            valid = heading_hold[(heading_hold['target_heading'] >= 0) & heading_hold['heading'].notna()]
             if len(valid) > 0:
                 heading_error = valid['heading'] - valid['target_heading']
                 heading_error = (heading_error + 180) % 360 - 180

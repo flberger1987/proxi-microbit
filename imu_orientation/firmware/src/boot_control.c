@@ -133,12 +133,8 @@ int boot_control_init(void)
 
     int ret = read_boot_ctrl(&boot_ctrl);
     if (ret != 0) {
-        printk("BOOT: Failed to read boot control, using defaults\n");
-        init_default_boot_ctrl(&boot_ctrl);
-        ret = write_boot_ctrl(&boot_ctrl);
-        if (ret != 0) {
-            return ret;
-        }
+        /* A transient read fault must never erase the boot record. */
+        return ret;
     }
 
     if (!validate_boot_ctrl(&boot_ctrl)) {
@@ -151,9 +147,6 @@ int boot_control_init(void)
     }
 
     boot_ctrl_initialized = true;
-    printk("BOOT: Initialized - Active slot: %c, Boot count: %d\n",
-           boot_ctrl.active_slot == SLOT_A ? 'A' : 'B',
-           boot_ctrl.boot_count);
 
     return 0;
 }
@@ -208,75 +201,91 @@ uint32_t boot_control_get_firmware_crc(uint8_t slot)
 
 int boot_control_mark_slot_valid(uint8_t slot, uint32_t size, uint32_t crc32, uint32_t build_num)
 {
+    if (!boot_ctrl_initialized) return -EIO;
+    if (slot > SLOT_B || slot == boot_ctrl.active_slot) return -EINVAL;
+    struct boot_control next = boot_ctrl;
     if (slot == SLOT_A) {
-        boot_ctrl.slot_a_valid = 1;
-        boot_ctrl.slot_a_size = size;
-        boot_ctrl.slot_a_crc = crc32;
-        boot_ctrl.slot_a_version = build_num;
+        next.slot_a_valid = 1;
+        next.slot_a_size = size;
+        next.slot_a_crc = crc32;
+        next.slot_a_version = build_num;
     } else {
-        boot_ctrl.slot_b_valid = 1;
-        boot_ctrl.slot_b_size = size;
-        boot_ctrl.slot_b_crc = crc32;
-        boot_ctrl.slot_b_version = build_num;
+        next.slot_b_valid = 1;
+        next.slot_b_size = size;
+        next.slot_b_crc = crc32;
+        next.slot_b_version = build_num;
     }
 
-    boot_ctrl.checksum = calc_boot_ctrl_crc(&boot_ctrl);
-    return write_boot_ctrl(&boot_ctrl);
+    next.checksum = calc_boot_ctrl_crc(&next);
+    int result = write_boot_ctrl(&next);
+    if (!result) boot_ctrl = next;
+    return result;
 }
 
 int boot_control_mark_slot_invalid(uint8_t slot)
 {
+    if (!boot_ctrl_initialized) return -EIO;
+    if (slot > SLOT_B || slot == boot_ctrl.active_slot) return -EINVAL;
+    struct boot_control next = boot_ctrl;
     if (slot == SLOT_A) {
-        boot_ctrl.slot_a_valid = 0;
-        boot_ctrl.slot_a_size = 0;
-        boot_ctrl.slot_a_crc = 0;
-        boot_ctrl.slot_a_version = 0;
+        next.slot_a_valid = 0;
+        next.slot_a_size = 0;
+        next.slot_a_crc = 0;
+        next.slot_a_version = 0;
     } else {
-        boot_ctrl.slot_b_valid = 0;
-        boot_ctrl.slot_b_size = 0;
-        boot_ctrl.slot_b_crc = 0;
-        boot_ctrl.slot_b_version = 0;
+        next.slot_b_valid = 0;
+        next.slot_b_size = 0;
+        next.slot_b_crc = 0;
+        next.slot_b_version = 0;
     }
 
-    boot_ctrl.checksum = calc_boot_ctrl_crc(&boot_ctrl);
-    return write_boot_ctrl(&boot_ctrl);
+    next.checksum = calc_boot_ctrl_crc(&next);
+    int result = write_boot_ctrl(&next);
+    if (!result) boot_ctrl = next;
+    return result;
 }
 
 int boot_control_switch_slot(uint8_t new_slot)
 {
+    if (!boot_ctrl_initialized) return -EIO;
+    struct boot_control next = boot_ctrl;
     if (new_slot > SLOT_B) {
         return -EINVAL;
     }
 
     /* Verify target slot is valid */
-    bool valid = (new_slot == SLOT_A) ? boot_ctrl.slot_a_valid : boot_ctrl.slot_b_valid;
+    bool valid = (new_slot == SLOT_A) ? next.slot_a_valid : next.slot_b_valid;
     if (!valid) {
         printk("BOOT: Cannot switch to invalid slot %c\n",
                new_slot == SLOT_A ? 'A' : 'B');
         return -EINVAL;
     }
 
-    boot_ctrl.active_slot = new_slot;
-    boot_ctrl.boot_count = 0;  /* Reset for new slot */
-    boot_ctrl.checksum = calc_boot_ctrl_crc(&boot_ctrl);
+    next.active_slot = new_slot;
+    next.boot_count = 0;  /* Reset for new slot */
+    next.checksum = calc_boot_ctrl_crc(&next);
 
     printk("BOOT: Switching to slot %c\n", new_slot == SLOT_A ? 'A' : 'B');
-    return write_boot_ctrl(&boot_ctrl);
+    int result = write_boot_ctrl(&next);
+    if (!result) boot_ctrl = next;
+    return result;
 }
 
 int boot_control_confirm_boot(void)
 {
-    if (boot_ctrl.boot_count == 0) {
+    if (!boot_ctrl_initialized) return -EIO;
+    struct boot_control next = boot_ctrl;
+    if (next.boot_count == 0) {
         /* Already confirmed */
         return 0;
     }
 
-    boot_ctrl.boot_count = 0;
-    boot_ctrl.checksum = calc_boot_ctrl_crc(&boot_ctrl);
+    next.boot_count = 0;
+    next.checksum = calc_boot_ctrl_crc(&next);
 
-    printk("BOOT: Boot confirmed for slot %c\n",
-           boot_ctrl.active_slot == SLOT_A ? 'A' : 'B');
-    return write_boot_ctrl(&boot_ctrl);
+    int result = write_boot_ctrl(&next);
+    if (!result) boot_ctrl = next;
+    return result;
 }
 
 uint8_t boot_control_get_boot_count(void)

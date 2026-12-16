@@ -159,23 +159,22 @@ build_for_slot() {
         print_info "Using default Slot A (code at 0x02000)"
     fi
 
-    # Clean build to ensure correct linking
-    rm -rf "$ZEPHYR_WORKSPACE/build"
-
-    west build -b bbc_microbit_v2 -d "$ZEPHYR_WORKSPACE/build" "$SCRIPT_DIR" --pristine always \
+    # Keep OTA artifacts separate from the direct USB image for Slot A.
+    local slot_build="$BUILD_DIR/west-$target_slot"
+    west build -b bbc_microbit_v2 -d "$slot_build" "$SCRIPT_DIR" --pristine always \
         -- -DBUILD_NUMBER=$build_num $extra_overlay
 
     # Copy output to local build directory
-    mkdir -p "$BUILD_DIR/app"
-    cp "$ZEPHYR_WORKSPACE/build/zephyr/zephyr.hex" "$BUILD_DIR/app/" 2>/dev/null || true
-    cp "$ZEPHYR_WORKSPACE/build/zephyr/zephyr.bin" "$BUILD_DIR/app/" 2>/dev/null || true
+    mkdir -p "$BUILD_DIR/ota-$target_slot"
+    cp "$slot_build/zephyr/zephyr.hex" "$BUILD_DIR/ota-$target_slot/"
+    cp "$slot_build/zephyr/zephyr.bin" "$BUILD_DIR/ota-$target_slot/"
 
-    if [ -f "$BUILD_DIR/app/zephyr.bin" ]; then
-        local size=$(stat -f%z "$BUILD_DIR/app/zephyr.bin" 2>/dev/null || stat -c%s "$BUILD_DIR/app/zephyr.bin" 2>/dev/null)
+    if [ -f "$BUILD_DIR/ota-$target_slot/zephyr.bin" ]; then
+        local size=$(stat -f%z "$BUILD_DIR/ota-$target_slot/zephyr.bin" 2>/dev/null || stat -c%s "$BUILD_DIR/ota-$target_slot/zephyr.bin" 2>/dev/null)
         print_info "Build successful!"
         print_info "  Version: 1.0.0-ble.$build_num"
         print_info "  Target:  Slot $target_slot"
-        print_info "  Binary:  $BUILD_DIR/app/zephyr.bin ($size bytes)"
+        print_info "  Binary:  $BUILD_DIR/ota-$target_slot/zephyr.bin ($size bytes)"
     else
         print_error "Build failed - output not found"
         exit 1
@@ -199,13 +198,13 @@ build_app() {
 
     # Build application (standalone, no sysbuild)
     # Default: Slot A for direct flash
-    west build -b bbc_microbit_v2 -d "$ZEPHYR_WORKSPACE/build" "$SCRIPT_DIR" --pristine auto \
+    west build -b bbc_microbit_v2 -d "$BUILD_DIR/west-A" "$SCRIPT_DIR" --pristine auto \
         -- -DBUILD_NUMBER=$build_num
 
     # Copy output to local build directory
     mkdir -p "$BUILD_DIR/app"
-    cp "$ZEPHYR_WORKSPACE/build/zephyr/zephyr.hex" "$BUILD_DIR/app/" 2>/dev/null || true
-    cp "$ZEPHYR_WORKSPACE/build/zephyr/zephyr.bin" "$BUILD_DIR/app/" 2>/dev/null || true
+    cp "$BUILD_DIR/west-A/zephyr/zephyr.hex" "$BUILD_DIR/app/"
+    cp "$BUILD_DIR/west-A/zephyr/zephyr.bin" "$BUILD_DIR/app/"
 
     if [ -f "$BUILD_DIR/app/zephyr.bin" ]; then
         local size=$(stat -f%z "$BUILD_DIR/app/zephyr.bin" 2>/dev/null || stat -c%s "$BUILD_DIR/app/zephyr.bin" 2>/dev/null)
@@ -366,14 +365,14 @@ ota_update() {
     # Always rebuild for the correct target slot
     build_for_slot "$target_slot"
 
-    local size=$(stat -f%z "$BUILD_DIR/app/zephyr.bin" 2>/dev/null || stat -c%s "$BUILD_DIR/app/zephyr.bin" 2>/dev/null)
+    local size=$(stat -f%z "$BUILD_DIR/ota-$target_slot/zephyr.bin" 2>/dev/null || stat -c%s "$BUILD_DIR/ota-$target_slot/zephyr.bin" 2>/dev/null)
     local build_num=$(get_build_number)
     print_info ""
-    print_info "Uploading: $BUILD_DIR/app/zephyr.bin ($size bytes)"
+    print_info "Uploading: $BUILD_DIR/ota-$target_slot/zephyr.bin ($size bytes)"
     echo ""
 
     # Run OTA upload tool
-    python3 "$OTA_TOOL" "$BUILD_DIR/app/zephyr.bin" $extra_args
+    python3 "$OTA_TOOL" "$BUILD_DIR/ota-$target_slot/zephyr.bin" $extra_args
 }
 
 ota_backup() {
@@ -437,7 +436,6 @@ flash_mcuboot() {
 clean_build() {
     print_info "Cleaning build directories..."
     rm -rf "$BUILD_DIR"
-    rm -rf "$ZEPHYR_WORKSPACE/build"
     print_info "Clean complete"
 }
 

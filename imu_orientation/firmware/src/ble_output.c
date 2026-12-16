@@ -3,13 +3,25 @@
  * BLE Output Thread using Nordic UART Service (NUS)
  */
 
+#include "dance.h"
+#include "bench.h"
+#include "fft_service.h"
+#include "mag_fft.h"
 #include "ble_output.h"
 #include "version.h"
 #include "sensors.h"
+#include "mag_service.h"
+#include "audio.h"
+#include "ir_sensors.h"
+#include "ir_profile.h"
+#include "motor_driver.h"
+#include "ble_keyboard.h"
+#include "robot_state.h"
 #include "smp_bt.h"
 #include "serial_output.h"
 #include "telemetry.h"
 #include "autonomous_nav.h"
+#include "ble_central.h"
 #include "ota_update.h"
 #include "boot_control.h"
 
@@ -79,13 +91,7 @@ static void nus_notif_enabled(bool enabled, void *ctx)
 {
     ARG_UNUSED(ctx);
 
-    if (enabled) {
-        nus_notifications_enabled = true;
-        printk("NUS: Notifications enabled\n");
-    } else {
-        nus_notifications_enabled = false;
-        printk("NUS: Notifications disabled\n");
-    }
+    nus_notifications_enabled = enabled;
 }
 
 static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, void *ctx)
@@ -96,6 +102,8 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
 
     /* Check for OTA packet (first byte is OTA_MAGIC) */
     if (len > 0 && byte_data[0] == OTA_MAGIC) {
+        dance_cancel();
+        bench_cancel();
         /* Use ping-pong buffer to avoid race conditions.
          * Copy to write buffer and submit work. */
         uint8_t idx = ota_write_idx;
@@ -117,7 +125,7 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
         return;
     }
 
-    char cmd[80];  /* Increased for PID command with KD/DMAX (~60 bytes) */
+    char cmd[172];  /* IRFIT includes two tables, endpoints and CRC. */
 
     /* Safety check */
     if (len == 0 || len >= sizeof(cmd)) {
@@ -134,15 +142,50 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
         cmd[--len] = '\0';
     }
 
-    printk("NUS: Received command: '%s'\n", cmd);
-
     /* Handle commands */
+    if (memchr(cmd, 0, len)) return;
+    if (dance_command(conn, cmd)) return;
+    if (dance_active() && (!strncmp(cmd,"FFT:",4) || !strcmp(cmd,"MTRAIN"))) {
+        const char *busy = cmd[0]=='F' ? "FFT:BUSY\r\n" : "MAG:BUSY\r\n";
+        bt_nus_send(conn,busy,10);
+        return;
+    }
+    if (bench_command(conn, cmd)) return;
+    if (!strcmp(cmd, "FFTX") || !strcmp(cmd, "MCANCEL")) bench_cancel();
+    if (!strncmp(cmd,"IR",2) && strcmp(cmd,"IRADC") && strcmp(cmd,"IRD")) {
+        int8_t walk,turn;
+        motor_get_duty(&walk,&turn);
+        bool idle=ble_stationary_tools_allowed() && !dance_active() && !bench_active() &&
+                !walk&&!turn&&!autonav_is_enabled()&&!kb_pairing()&&!fft_busy()&&
+                !mag_training()&&!sensors_is_calibrating()&&!ir_sensors_is_calibrating();
+        char result[48];
+        int n=ir_profile_command(cmd,idle,result,sizeof(result));
+        if(n>0 && n<(int)sizeof(result)){bt_nus_send(conn,result,n);return;}
+    }
+    if (!strcmp(cmd,"CALSAFE")) {
+        bool ok=robot_calibrate_parked();
+        bt_nus_send(conn,ok?"CAL:OK\r\n":"CAL:BUSY\r\n",ok?8:10);
+        return;
+    }
+    if (!strcmp(cmd,"HID?")) {
+        char status[116];
+        int n=ble_central_status(status,sizeof(status));
+        if(n>0 && n<(int)sizeof(status))bt_nus_send(conn,status,n);
+        return;
+    }
+    if (!strcmp(cmd,"RADAR?")) { autonav_radar_request(); return; }
+    if (fft_command(conn,cmd)) return;
+    if (audio_command(conn,cmd)) return;
+    if (fft_busy() && (!strcmp(cmd,"MTRAIN") || !strcmp(cmd,"MAPPLY") ||
+                       !strcmp(cmd,"MON") || !strcmp(cmd,"MOFF"))) {
+        bt_nus_send(conn,"MAG:BUSY\r\n",10);
+        return;
+    }
+    if (mag_service_command(conn, cmd)) return;
     if (strcmp(cmd, "CAL") == 0 || strcmp(cmd, "cal") == 0) {
         /* Start calibration */
-        if (!sensors_is_calibrating()) {
-            sensors_start_calibration();
+        if (!fft_busy() && robot_get_state() == ROBOT_STATE_IDLE && sensors_start_calibration()) {
             bt_nus_send(conn, "CAL:OK\r\n", 8);
-            printk("NUS: Calibration started\n");
         } else {
             bt_nus_send(conn, "CAL:BUSY\r\n", 10);
         }
@@ -156,7 +199,7 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
             FW_VERSION, slot == 0 ? 'A' : 'B',
             boot_control_get_firmware_version(SLOT_A),
             boot_control_get_firmware_version(SLOT_B));
-        bt_nus_send(conn, ver_msg, ver_len);
+        if (ver_len > 0 && ver_len < sizeof(ver_msg)) bt_nus_send(conn, ver_msg, ver_len);
     } else if (strcmp(cmd, "IMU") == 0 || strcmp(cmd, "imu") == 0) {
         /* Toggle IMU streaming */
         bool enabled = !serial_output_is_imu_enabled();
@@ -171,10 +214,12 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
         /* Disable IMU streaming */
         serial_output_set_imu_enabled(false);
         bt_nus_send(conn, "IMU:OFF\r\n", 9);
+    } else if (strcmp(cmd, "IRADC") == 0) {
+        struct ir_adc_packet packet;
+        ir_sensors_get_adc(&packet);
+        bt_nus_send(conn, (const uint8_t *)&packet, sizeof(packet));
     } else if (strcmp(cmd, "IRD") == 0 || strcmp(cmd, "ird") == 0) {
         /* Toggle IR sensor debug output */
-        extern void ir_sensors_set_debug(bool);
-        extern bool ir_sensors_is_calibrating(void);
         static bool ir_debug_on = true;  /* Matches default in ir_sensors.c */
         ir_debug_on = !ir_debug_on;
         ir_sensors_set_debug(ir_debug_on);
@@ -220,13 +265,19 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
             token = strtok_r(NULL, ",", &saveptr);
         }
 
+        if (!(kp >= 0 && kp <= 100 && ki >= 0 && ki <= 100 && kd >= 0 && kd <= 100 &&
+              i_max >= 0 && i_max <= 100 && d_max >= 0 && d_max <= 100 &&
+              yaw_max >= 2 && yaw_max <= 100)) {
+            bt_nus_send(conn, "PID:ERR\r\n", 9);
+            return;
+        }
         autonav_set_pid_params(kp, ki, kd, i_max, d_max, yaw_max);
 
         char resp[96];
         int resp_len = snprintf(resp, sizeof(resp),
             "PID:KP=%.2f,KI=%.3f,KD=%.2f,IMAX=%.1f,DMAX=%.1f,YMAX=%.1f\r\n",
             (double)kp, (double)ki, (double)kd, (double)i_max, (double)d_max, (double)yaw_max);
-        bt_nus_send(conn, resp, resp_len);
+        if (resp_len > 0 && resp_len < sizeof(resp)) bt_nus_send(conn, resp, resp_len);
     } else if (strcmp(cmd, "PIDGET") == 0 || strcmp(cmd, "pidget") == 0) {
         /* Get current PID parameters */
         float kp, ki, kd, i_max, d_max, yaw_max;
@@ -236,7 +287,7 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
         int resp_len = snprintf(resp, sizeof(resp),
             "PID:KP=%.2f,KI=%.3f,KD=%.2f,IMAX=%.1f,DMAX=%.1f,YMAX=%.1f\r\n",
             (double)kp, (double)ki, (double)kd, (double)i_max, (double)d_max, (double)yaw_max);
-        bt_nus_send(conn, resp, resp_len);
+        if (resp_len > 0 && resp_len < sizeof(resp)) bt_nus_send(conn, resp, resp_len);
     } else if (strcmp(cmd, "PIDSAVE") == 0 || strcmp(cmd, "pidsave") == 0) {
         /* Save PID parameters to flash */
         int err = autonav_save_pid_params();
@@ -247,7 +298,8 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
         }
     } else if (strcmp(cmd, "HELP") == 0 || strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0) {
         /* List available commands */
-        bt_nus_send(conn, "CMD:VER,CAL,IMU,IRD,TELE,PID,PIDGET,PIDSAVE,HELP\r\n", 50);
+        static const char help[] = "CMD:VER,RADAR?,FFT?,VOL?,SFX,CAL,MAG?,MCANCEL,MTRAIN,MAPPLY,MON,MOFF,IMU,IRD,IRADC,TELE,PID,PIDGET,PIDSAVE,HELP\r\n";
+        bt_nus_send(conn, help, sizeof(help)-1);
     } else {
         /* Unknown command */
         bt_nus_send(conn, "ERR:UNKNOWN\r\n", 13);
@@ -271,33 +323,28 @@ static void ble_output_thread_fn(void *p1, void *p2, void *p3)
     ARG_UNUSED(p2);
     ARG_UNUSED(p3);
 
-    struct sensor_msg msg;
+    struct orientation_data orientation;
+    uint32_t last_sent = 0;
     char output_buf[64];
     int ret;
     int len;
 
-    printk("BLE Output thread started\n");
-
     while (1) {
-        /* Check if we should send data */
-        if (!smp_bt_is_connected() || !nus_notifications_enabled) {
-            /* Not connected or notifications disabled, just drain queue */
-            k_msgq_get(&orientation_msgq, &msg, K_MSEC(BLE_OUTPUT_PERIOD_MS));
-            k_msleep(BLE_OUTPUT_PERIOD_MS);
-            continue;
-        }
-
-        /* Get orientation data from sensor thread */
-        ret = k_msgq_get(&orientation_msgq, &msg, K_MSEC(BLE_OUTPUT_PERIOD_MS));
-
-        if (ret == 0) {
+        /* The serial logger owns orientation_msgq. Sampling the snapshot here
+         * avoids dividing the samples unpredictably between two consumers. */
+        k_msleep(BLE_OUTPUT_PERIOD_MS);
+        if (!smp_bt_is_connected() || !nus_notifications_enabled ||
+            robot_get_state() == ROBOT_STATE_OTA) continue;
+        sensors_get_orientation(&orientation);
+        if (last_sent != orientation.timestamp_ms) {
+            last_sent = orientation.timestamp_ms;
             /* Format: IMU,<timestamp>,<roll>,<pitch>,<heading>\r\n */
             len = snprintf(output_buf, sizeof(output_buf),
                           "IMU,%u,%.1f,%.1f,%.1f\r\n",
-                          msg.orientation.timestamp_ms,
-                          (double)msg.orientation.roll,
-                          (double)msg.orientation.pitch,
-                          (double)msg.orientation.heading);
+                          orientation.timestamp_ms,
+                          (double)orientation.roll,
+                          (double)orientation.pitch,
+                          (double)orientation.heading);
 
             if (len > 0 && len < (int)sizeof(output_buf)) {
                 ret = bt_nus_send(NULL, output_buf, len);
@@ -326,10 +373,8 @@ int ble_output_init(void)
         /* Continue anyway - OTA just won't work */
     } else {
         ota_set_send_callback(ota_ble_send);
-        printk("OTA: Initialized with BLE send callback\n");
     }
 
-    printk("NUS: Callbacks registered\n");
     return 0;
 }
 

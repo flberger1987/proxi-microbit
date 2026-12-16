@@ -3,6 +3,10 @@
  * SMP BLE Transport for MCUmgr OTA DFU
  */
 
+#include "dance.h"
+#include "bench.h"
+#include "fft_service.h"
+#include "mag_fft.h"
 #include "smp_bt.h"
 #include "ota_update.h"
 
@@ -44,8 +48,7 @@ static void adv_restart_handler(struct k_work *work)
     ARG_UNUSED(work);
 
     /* Don't restart if advertising is paused (Xbox scan in progress) */
-    if (adv_paused) {
-        printk("BLE: Advertising restart skipped (paused for Xbox scan)\n");
+    if (adv_paused || ble_connected) {
         return;
     }
 
@@ -53,8 +56,7 @@ static void adv_restart_handler(struct k_work *work)
                                sd, ARRAY_SIZE(sd));
     if (err && err != -EALREADY) {
         printk("BLE: Advertising restart failed (err %d)\n", err);
-    } else {
-        printk("BLE: Advertising restarted (multi-connect)\n");
+        k_work_reschedule(&adv_restart_work,K_MSEC(900));
     }
 }
 
@@ -64,14 +66,11 @@ static void connected(struct bt_conn *conn, uint8_t err)
      * Ignore central connections (us connecting to Xbox controller).
      */
     struct bt_conn_info info;
-    if (bt_conn_get_info(conn, &info) == 0) {
-        if (info.role != BT_CONN_ROLE_PERIPHERAL) {
-            return;  /* Ignore central connections */
-        }
-    }
+    if (bt_conn_get_info(conn, &info) || info.role != BT_CONN_ROLE_PERIPHERAL) return;
 
     if (err) {
         printk("BLE: Dashboard connection failed (err %u)\n", err);
+        k_work_reschedule(&adv_restart_work,K_MSEC(300));
         return;
     }
 
@@ -82,23 +81,20 @@ static void connected(struct bt_conn *conn, uint8_t err)
     /* Notify OTA subsystem of connection */
     ota_on_connect();
 
-    /* Restart advertising after 100ms to allow additional connections */
-    k_work_schedule(&adv_restart_work, K_MSEC(100));
+    /* Reserve the second link for the gamepad. */
+    k_work_cancel_delayable(&adv_restart_work);
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
-    /* Only handle peripheral connections (dashboard) */
-    struct bt_conn_info info;
-    if (bt_conn_get_info(conn, &info) == 0) {
-        if (info.role != BT_CONN_ROLE_PERIPHERAL) {
-            return;  /* Ignore central connections */
-        }
-    }
+    if (conn != current_conn) return;
 
     printk("BLE: Dashboard disconnected (reason %u)\n", reason);
 
     /* Notify OTA subsystem of disconnection (may suspend transfer) */
+    dance_cancel();
+    bench_cancel();
+    fft_abort(FFT_LINK);
     ota_on_disconnect();
 
     if (current_conn) {
@@ -120,8 +116,6 @@ int smp_bt_init(void)
 {
     int err;
 
-    printk("BLE: Initializing...\n");
-
     /* Initialize work item for delayed advertising restart */
     k_work_init_delayable(&adv_restart_work, adv_restart_handler);
 
@@ -132,15 +126,11 @@ int smp_bt_init(void)
         return err;
     }
 
-    printk("BLE: Bluetooth initialized\n");
-
     /* Load persistent settings (including bond info) */
     err = settings_load();
     if (err) {
         printk("BLE: settings_load failed (err %d)\n", err);
         /* Continue anyway - bonding just won't be persistent */
-    } else {
-        printk("BLE: Persistent settings loaded\n");
     }
 
     /* Start advertising */
@@ -151,7 +141,6 @@ int smp_bt_init(void)
         return err;
     }
 
-    printk("BLE: Advertising as '%s' (permanent)\n", CONFIG_BT_DEVICE_NAME);
     return 0;
 }
 
@@ -176,7 +165,6 @@ void smp_bt_pause_advertising(void)
         printk("BLE: Failed to stop advertising (err %d)\n", err);
     } else {
         adv_paused = true;
-        printk("BLE: Advertising paused (for Xbox scan)\n");
     }
 }
 
@@ -187,8 +175,8 @@ void smp_bt_resume_advertising(void)
     }
 
     adv_paused = false;
+    if (ble_connected) return;
 
     /* Schedule advertising restart with small delay */
     k_work_schedule(&adv_restart_work, K_MSEC(100));
-    printk("BLE: Advertising will resume...\n");
 }

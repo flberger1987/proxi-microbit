@@ -16,6 +16,10 @@
  * Button B: (Reserved for future use)
  */
 
+#include "dance.h"
+#include "bench.h"
+#include "fft_service.h"
+#include "mag_fft.h"
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/sys/printk.h>
@@ -27,11 +31,15 @@
 #include "robot_state.h"
 #include "version.h"
 #include "sensors.h"
+#include "mag_service.h"
 #include "orientation.h"
 #include "serial_output.h"
 #include "smp_bt.h"
 #include "ble_output.h"
 #include "ble_central.h"
+#include "ble_keyboard.h"
+#include "reset_trace.h"
+#include <zephyr/bluetooth/services/nus.h>
 #include "hid_parser.h"
 #include "motor_driver.h"
 #include "audio.h"
@@ -41,6 +49,10 @@
 #include "yaw_controller.h"
 #include "telemetry.h"
 #include "boot_control.h"
+#ifdef PROXI_IR_PROBE
+#include "ir_probe.h"
+static bool probe_active;
+#endif
 
 /* Embedded version string for OTA tool detection */
 static const char fw_version_marker[] __attribute__((used)) = FW_VERSION_MARKER;
@@ -273,11 +285,6 @@ static const struct mb_image img_ota_start = MB_IMAGE(
     { 1, 1, 1, 1, 1 }
 );
 
-/* OTA progress tracking */
-static uint8_t ota_progress_percent = 0;
-static int64_t ota_blink_time = 0;
-static bool ota_blink_state = true;
-
 /* Arrow animation for autonomous mode (forward arrow) */
 static const struct mb_image arrow_animation[] = {
     /* Frame 1: Small arrow */
@@ -509,7 +516,7 @@ void ota_display_progress(uint8_t percent)
     if (filled_leds > 25) filled_leds = 25;
 
     /* Build progress image - fill from bottom-left to top-right */
-    struct mb_image img = {{{0}}};
+    struct mb_image img = {0};
     for (uint8_t led = 0; led < filled_leds; led++) {
         /* Row: bottom (4) to top (0) */
         uint8_t row = 4 - (led / 5);
@@ -543,123 +550,142 @@ void ota_display_error(void)
  * BLE Central Callbacks
  * ============================================================================ */
 
+/* Motor driver maps the commands to 20 + floor(0.8 * command) percent PWM. */
+#define KB_DRIVE_CMD 85  /* 88% duty */
+#define KB_FINE_CMD  60  /* 68% duty */
+#define KB_STEP_MS   450U
+static atomic_t kb_motion;
+static uint32_t kb_started;
+static volatile bool pad_in_use;
+
+bool robot_bench_ready(void)
+{
+    return !button_a_pressed && !button_b_pressed && !pad_in_use && !atomic_get(&kb_motion) &&
+           !kb_block_motion() && !sensors_is_calibrating() && !ir_sensors_is_calibrating();
+}
+
 static void on_controller_connected(void)
 {
-    printk("Controller connected!\n");
+    atomic_set(&kb_motion,0);
+    pad_in_use=true;
     audio_play(SOUND_CONNECTED);
-    motor_enable(true);
-    yaw_controller_enable(true);  /* Enable yaw rate control */
+    /* Wait for a neutral report before enabling movement. */
+    motor_enable(false);
 }
 
 /* Previous button state for edge detection */
 static uint16_t prev_controller_buttons = 0;
 static uint8_t prev_dpad = XBOX_DPAD_NONE;
-static bool first_hid_report = true;  /* Ignore D-Pad on first report */
+static void stop_controller_motion(void)
+{
+    dance_cancel();
+    bench_cancel();
+    atomic_set(&kb_motion,0);
+    motor_enable(false);
+    autonav_disable();
+    yaw_controller_enable(false);
+    motor_emergency_stop();
+}
+
+bool robot_calibrate_parked(void)
+{
+    int8_t walk,turn;
+    motor_get_duty(&walk,&turn);
+    if(robot_get_state()!=ROBOT_STATE_CONNECTED || autonav_is_enabled() || walk || turn || dance_active() ||
+       fft_busy() || mag_training() || sensors_is_calibrating() || kb_pairing())return false;
+    stop_controller_motion();
+    return sensors_start_calibration();
+}
 
 static void on_controller_disconnected(void)
 {
-    printk("Controller disconnected!\n");
-    audio_play(SOUND_DISCONNECTED);
-    motor_enable(false);
-    motor_emergency_stop();
-    yaw_controller_enable(false);
-    yaw_controller_reset();
+    pad_in_use=false;
+    if (robot_is_controller_connected()) audio_play(SOUND_DISCONNECTED);
+    stop_controller_motion();
 
     /* Reset D-Pad state for next connection */
-    first_hid_report = true;
     prev_dpad = XBOX_DPAD_NONE;
     prev_controller_buttons = 0;
 }
 
-static void on_controller_input(const uint8_t *data, uint16_t len)
+static void on_controller_input(const struct xbox_input *report)
 {
-    struct xbox_input input;
+    struct xbox_input input = *report;
     struct motor_cmd cmd;
+    hid_input_to_motor_cmd(&input, &cmd);
 
-    /* Parse HID report */
-    if (hid_parse_xbox_report(data, len, &input) != 0) {
+    /* A stop always wins, even on the same frame as a D-pad command. */
+    if (cmd.emergency_stop || button_b_pressed || sensors_is_calibrating() || kb_block_motion()) {
+        if (motor_is_active()) stop_controller_motion();
+        return;
+    }
+    bool stick_active = hid_apply_deadzone(input.left_stick_y, HID_DEFAULT_DEADZONE) ||
+                        hid_apply_deadzone(input.right_stick_y, HID_DEFAULT_DEADZONE);
+    bool trigger_active = input.left_trigger > HID_TRIGGER_THRESHOLD ||
+                          input.right_trigger > HID_TRIGGER_THRESHOLD;
+    pad_in_use=stick_active || trigger_active || input.dpad!=XBOX_DPAD_NONE;
+    if (bench_active()) {
+        if (pad_in_use || input.buttons)
+            stop_controller_motion();
+        return;
+    }
+    if(atomic_get(&kb_motion)){
+        if(!pad_in_use)return;
+        stop_controller_motion();
+        prev_dpad=input.dpad;
+        return;
+    }
+    if (!motor_is_active()) {
+        if (!stick_active && !trigger_active && input.dpad == XBOX_DPAD_NONE) {
+            prev_dpad = input.dpad;
+            prev_controller_buttons = input.buttons;
+            yaw_controller_enable(true);
+            motor_enable(true);
+        }
         return;
     }
 
     /* Detect button press edges (just pressed this frame) */
     uint16_t just_pressed = (input.buttons ^ prev_controller_buttons) & input.buttons;
 
-    /* Detect D-Pad edges (just pressed this frame)
-     * Ignore first HID report to prevent auto-start if controller sends dpad=0 on connect */
+    bool deflected = pad_in_use || hid_apply_deadzone(input.left_stick_x,HID_DEFAULT_DEADZONE) ||
+                     hid_apply_deadzone(input.right_stick_x,HID_DEFAULT_DEADZONE);
+    if (dance_input(input.buttons, just_pressed, deflected)) {
+        prev_controller_buttons = input.buttons;
+        prev_dpad = input.dpad;
+        return;
+    }
+
+    /* Detect D-pad edges after the initial neutral report. */
     bool dpad_changed = (input.dpad != prev_dpad);
     bool dpad_up_pressed = false;
     bool dpad_down_pressed = false;
     bool dpad_left_pressed = false;
     bool dpad_right_pressed = false;
 
-    if (first_hid_report) {
-        /* First report - just record state, don't trigger any actions */
-        first_hid_report = false;
-        printk("HID: First report dpad=%d (0x%02X) (ignoring for autonav)\n", input.dpad, input.dpad);
-    } else if (dpad_changed) {
-        /* Log ALL D-Pad changes for debugging */
-        printk("DPAD: %d->%d (0x%02X->0x%02X) prev_none=%d\n",
-               prev_dpad, input.dpad, prev_dpad, input.dpad,
-               (prev_dpad == XBOX_DPAD_NONE));
-
+    if (dpad_changed) {
         /* Only trigger on transition from NONE to a direction */
         if (prev_dpad == XBOX_DPAD_NONE) {
             dpad_up_pressed = (input.dpad == XBOX_DPAD_UP);
             dpad_down_pressed = (input.dpad == XBOX_DPAD_DOWN);
             dpad_left_pressed = (input.dpad == XBOX_DPAD_LEFT);
             dpad_right_pressed = (input.dpad == XBOX_DPAD_RIGHT);
-
-            printk("DPAD: UP=%d DOWN=%d LEFT=%d RIGHT=%d\n",
-                   dpad_up_pressed, dpad_down_pressed, dpad_left_pressed, dpad_right_pressed);
         }
     }
 
-    /* ========== D-Pad Handling (BEFORE manual override check!) ========== */
-    /*
-     * D-Pad controls heading direction in autonomous mode:
-     * - UP: Forward (heading hold) - enable if not enabled, no effect if already forward
-     * - DOWN: 180° U-turn
-     * - LEFT: -90° turn (counter-clockwise)
-     * - RIGHT: +90° turn (clockwise)
-     *
-     * Inputs are ignored while already turning (AUTONAV_TURNING state).
-     * D-Pad NEVER disables autonomous mode - only stick/trigger does that.
-     */
-    enum autonav_state nav_state = autonav_get_state();
-    bool is_turning = (nav_state == AUTONAV_TURNING || nav_state == AUTONAV_SCANNING);
-
-    /* D-Pad UP: Enable autonomous mode / confirm forward direction */
-    if (dpad_up_pressed) {
-        if (!autonav_is_enabled()) {
-            /* Not enabled yet - start autonomous mode */
-            autonav_enable();
-            robot_set_state(ROBOT_STATE_AUTONOMOUS);
-        }
-        /* If already in HEADING_HOLD or TURNING, UP does nothing */
-    }
-
-    /* D-Pad DOWN: 180° U-turn (only if not already turning) */
-    if (dpad_down_pressed) {
-        if (autonav_is_enabled() && !is_turning) {
+    /* Only neutral, deliberate D-pad edges can arm autonomous movement.
+     * Hold View while pressing Up for a turn-only mapping run. */
+    if (!stick_active && !trigger_active && !mag_training() && !fft_busy()) {
+        if (dpad_up_pressed) {
+            if (input.buttons & XBOX_BTN_VIEW) autonav_survey();
+            else autonav_enable();
+            if (autonav_is_enabled()) robot_set_state(ROBOT_STATE_AUTONOMOUS);
+        } else if (dpad_down_pressed) {
             autonav_turn_relative(180);
-        }
-    }
-
-    /* D-Pad LEFT: +90° turn CCW (only if not already turning) */
-    if (dpad_left_pressed) {
-        printk("DPAD LEFT: enabled=%d is_turning=%d state=%d\n",
-               autonav_is_enabled(), is_turning, nav_state);
-        if (autonav_is_enabled() && !is_turning) {
-            autonav_turn_relative(+90);  /* CCW = heading increases */
-        }
-    }
-
-    /* D-Pad RIGHT: -90° turn CW (only if not already turning) */
-    if (dpad_right_pressed) {
-        printk("DPAD RIGHT: enabled=%d is_turning=%d state=%d\n",
-               autonav_is_enabled(), is_turning, nav_state);
-        if (autonav_is_enabled() && !is_turning) {
-            autonav_turn_relative(-90);  /* CW = heading decreases */
+        } else if (dpad_left_pressed) {
+            autonav_turn_relative(+90);
+        } else if (dpad_right_pressed) {
+            autonav_turn_relative(-90);
         }
     }
 
@@ -667,29 +693,14 @@ static void on_controller_input(const uint8_t *data, uint16_t len)
     prev_dpad = input.dpad;
 
     /* ========== Manual Override Detection (AFTER D-Pad!) ========== */
-    /* Skip override check if D-Pad was just pressed (intentional input) */
-    if (autonav_is_enabled() && !dpad_changed) {
-        /* Check for manual input that should override autonomous mode:
-         * - Any stick movement outside deadzone (10% from center)
-         * - Any trigger > 10%
-         * - Emergency stop combo
-         */
-        bool stick_active = (hid_apply_deadzone(input.left_stick_y, HID_DEFAULT_DEADZONE) != 0) ||
-                           (hid_apply_deadzone(input.right_stick_y, HID_DEFAULT_DEADZONE) != 0);
-        bool trigger_active = (input.left_trigger > HID_TRIGGER_THRESHOLD) ||
-                             (input.right_trigger > HID_TRIGGER_THRESHOLD);
-        bool emergency_stop = ((input.buttons & (XBOX_BTN_LB | XBOX_BTN_RB)) == (XBOX_BTN_LB | XBOX_BTN_RB)) ||
-                             ((input.buttons & (XBOX_BTN_LSTICK | XBOX_BTN_RSTICK)) == (XBOX_BTN_LSTICK | XBOX_BTN_RSTICK));
-
-        if (stick_active || trigger_active || emergency_stop) {
-            autonav_manual_override();
-        }
+    if (autonav_is_enabled() && (stick_active || trigger_active)) {
+        autonav_manual_override();
     }
 
     /* ========== Face Button Handling ========== */
-    /* A button (Cross on PS5) → Shoot sound + Smile face! */
+    /* A button (Cross on PS5) → Robot chirp + Smile face! */
     if (just_pressed & XBOX_BTN_A) {
-        audio_play(SOUND_SHOOT);
+        audio_play(SOUND_CHIRP);
         start_emoji_flash(&face_smile);
     }
 
@@ -699,9 +710,9 @@ static void on_controller_input(const uint8_t *data, uint16_t len)
         start_emoji_flash(&face_wink);
     }
 
-    /* X button (Square on PS5) → Machine gun + Surprised face! */
+    /* X button (Square on PS5) → Trill + Surprised face! */
     if (just_pressed & XBOX_BTN_X) {
-        audio_play(SOUND_MACHINEGUN);
+        audio_play(SOUND_TRILL);
         start_emoji_flash(&face_surprised);
     }
 
@@ -723,19 +734,59 @@ static void on_controller_input(const uint8_t *data, uint16_t len)
     /* Set target yaw rate from triggers (closed-loop control) */
     yaw_controller_set_triggers(input.left_trigger, input.right_trigger);
 
-    /* Convert to motor command (linear only, angular handled by yaw controller) */
-    hid_input_to_motor_cmd(&input, &cmd);
-
     /* When yaw controller is active, zero out angular from HID parser
      * (yaw controller computes angular in motor thread) */
     if (yaw_controller_is_enabled()) {
         cmd.angular = 0;
     }
 
-    /* Send to motor thread */
-    k_msgq_put(&motor_cmd_q, &cmd, K_NO_WAIT);
+    /* A dropped neutral report must not leave the previous velocity active. */
+    if (motor_submit(&cmd)) stop_controller_motion();
 }
 
+static void keyboard_release(void)
+{
+    if(!atomic_set(&kb_motion,0))return;
+    motor_emergency_stop();
+    if(robot_is_controller_connected())yaw_controller_enable(true);
+    else motor_enable(false);
+}
+static void on_keyboard_action(int action)
+{
+    if(action==KB_RELEASE || action==KB_LOST){keyboard_release();return;}
+    if ((bench_active() || dance_active()) && (action & KB_DIRECTIONS)) {
+        stop_controller_motion();
+        return;
+    }
+    if(action & KB_DIRECTIONS){
+        enum robot_state state=robot_get_state();
+        if((state!=ROBOT_STATE_IDLE && state!=ROBOT_STATE_CONNECTED) ||
+           pad_in_use || button_b_pressed || kb_block_motion() || kb_status()!=KB_READY ||
+           sensors_is_calibrating() || mag_training() || fft_busy() ||
+           ir_sensors_is_calibrating() || autonav_is_enabled())return;
+        /* One bounded movement per physical keydown. A held key never
+         * refreshes the deadline. The motor worker has a separate watchdog. */
+        int speed = (action & KB_FINE) ? KB_FINE_CMD : KB_DRIVE_CMD;
+        struct motor_cmd cmd={0};
+        if(action&KB_FORWARD)cmd.linear=speed;
+        if(action&KB_REVERSE)cmd.linear=-speed;
+        if(action&KB_LEFT)cmd.angular=-speed;
+        if(action&KB_RIGHT)cmd.angular=speed;
+        motor_emergency_stop();
+        yaw_controller_enable(false);
+        motor_enable(true);
+        kb_started=k_uptime_get_32();
+        atomic_set(&kb_motion,1);
+        if(motor_submit(&cmd))stop_controller_motion();
+        return;
+    }
+    if(action==KB_STOP)stop_controller_motion();
+    const char *event=action==KB_STOP?"KBD:STOP\r\n":action==KB_RECORD?"KBD:REC\r\n":"KBD:VIEW\r\n";
+    if(smp_bt_is_connected() && ble_output_is_enabled())bt_nus_send(NULL,event,strlen(event));
+}
+static atomic_t keyboard_request;
+static uint32_t first_tap;
+static bool tap_armed;
 static struct ble_central_callbacks central_callbacks = {
     .connected = on_controller_connected,
     .disconnected = on_controller_disconnected,
@@ -750,20 +801,17 @@ static void handle_long_press_a(void)
 {
     enum robot_state state = robot_get_state();
 
-    if (state == ROBOT_STATE_IDLE) {
+    if (kb_pairing()) { kb_cancel(); return; }
+    if (state == ROBOT_STATE_IDLE && !sensors_is_calibrating()) {
         /* Start pairing */
-        printk("Starting pairing mode...\n");
         audio_play(SOUND_PAIRING_START);
         ble_central_start_scan();
-    } else if (state == ROBOT_STATE_CONNECTED) {
-        /* Disconnect */
-        printk("Disconnecting controller...\n");
+    } else if (robot_is_controller_connected()) {
+        stop_controller_motion();
         ble_central_disconnect();
     } else if (state == ROBOT_STATE_PAIRING) {
         /* Cancel pairing */
-        printk("Cancelling pairing...\n");
         ble_central_stop_scan();
-        robot_set_state(ROBOT_STATE_IDLE);
     }
 }
 
@@ -771,6 +819,9 @@ static void button_cb(struct input_event *evt, void *user_data)
 {
     ARG_UNUSED(user_data);
 
+#ifdef PROXI_IR_PROBE
+    if (probe_active) return;
+#endif
     if (evt->sync == 0) {
         return;
     }
@@ -780,6 +831,8 @@ static void button_cb(struct input_event *evt, void *user_data)
         if (evt->value == 1) {
             /* Button pressed */
             button_a_pressed = true;
+            dance_cancel();
+            bench_cancel();
             button_a_press_time = k_uptime_get();
             long_press_triggered = false;
         } else {
@@ -787,31 +840,36 @@ static void button_cb(struct input_event *evt, void *user_data)
             button_a_pressed = false;
 
             if (!long_press_triggered) {
+                uint32_t now=k_uptime_get_32();
+                if (tap_armed && now-first_tap<=500 && !button_b_pressed) {
+                    atomic_set(&keyboard_request,1);
+                    tap_armed=false;
+                } else {
+                    first_tap=now;
+                    tap_armed=!button_b_pressed;
+                }
                 /* Short press - play click sound */
                 audio_play(SOUND_BUTTON_PRESS);
             }
         }
     }
 
-    /* Button B handling - short press cycles GPIO test, long press toggles mode */
+    /* Button B stops motion immediately. Keep holding to calibrate. */
     if (evt->code == INPUT_KEY_B) {
         if (evt->value == 1) {
             /* Button pressed */
+            fft_abort(FFT_CANCEL);
+            tap_armed=false;
             button_b_pressed = true;
             button_b_press_time = k_uptime_get();
             button_b_long_press_triggered = false;
+            if (robot_is_controller_connected() || atomic_get(&kb_motion)) stop_controller_motion();
         } else {
             /* Button released */
             button_b_pressed = false;
 
             if (!button_b_long_press_triggered) {
                 audio_play(SOUND_BUTTON_PRESS);
-
-                /* Short press - emergency stop */
-                if (robot_get_state() == ROBOT_STATE_CONNECTED) {
-                    motor_emergency_stop();
-                    printk("Emergency stop triggered\n");
-                }
             }
         }
     }
@@ -835,25 +893,12 @@ static int calibration_animation_frame = 0;
 
 int main(void)
 {
+    reset_trace_start();
     int ret;
 
-    printk("\n");
-    printk("=====================================\n");
-    printk("  Kosmos Proxi - Xbox Controller RC\n");
-    printk("=====================================\n");
-    printk("micro:bit v2 + Kosmos Proxi Robot\n");
-    printk("Long-press Button A: Pair controller\n");
-    printk("Short-press Button B: Emergency stop\n");
-    printk("Long-press Button B: Magnetometer calibration (60s)\n");
-    printk("\n");
-    printk("D-Pad Controls:\n");
-    printk("  UP:    Start autonomous mode (heading-hold)\n");
-    printk("  DOWN:  180 U-turn (auto) / Yaw test (manual)\n");
-    printk("  LEFT:  -90 turn (auto) / System ID (manual)\n");
-    printk("  RIGHT: +90 turn (auto only)\n");
-    printk("\n");
-    printk("Exit auto mode: Stick or trigger (manual override)\n");
-    printk("Triggers: Yaw rate control (max 20 deg/s)\n\n");
+    printk("Kosmos Proxi / micro:bit V2\n"
+           "A hold: pair controller, double A: keyboard. B: stop, hold B: compass.\n"
+           "D-pad: explore or turn. View+Up: survey. Share: dance, Menu x2: start.\n");
 
     /* Initialize boot control subsystem */
     ret = boot_control_init();
@@ -861,6 +906,15 @@ int main(void)
         printk("ERROR: Boot control init failed: %d\n", ret);
         /* Continue anyway - not critical for operation */
     }
+
+#ifdef PROXI_IR_PROBE
+    if (ir_probe_requested()) {
+        probe_active = true;
+        ret = ir_probe_run();
+        printk("IR probe startup failed (%d)\n", ret);
+        return ret;
+    }
+#endif
 
     /* Show firmware version and boot slot info */
     printk("Firmware: %s (Slot %c)\n\n",
@@ -878,7 +932,6 @@ int main(void)
     {
         /* fw_version_marker is "FWVER=1.0.0-ble.N" - skip the "FWVER=" prefix for display */
         const char *ver_display = fw_version_marker + 6;  /* Skip "FWVER=" */
-        printk("Displaying version: %s (marker: %s)\n", ver_display, fw_version_marker);
         /* Scroll version string across display (500ms per frame) */
         mb_display_print(disp, MB_DISPLAY_MODE_SCROLL, 500, "%s", ver_display);
         /* Wait for scroll to complete (~500ms per character + some extra) */
@@ -921,9 +974,9 @@ int main(void)
 
     /* Initialize sensors (IMU) */
     ret = sensors_init();
+    bool imu_ready = ret == 0;
     if (ret != 0) {
-        printk("WARNING: Sensors init failed (err %d)\n", ret);
-        /* Continue without sensors */
+        printk("Sensors init: %d\n", ret);
     }
 
     /* Initialize BLE (both peripheral and central roles) */
@@ -938,76 +991,75 @@ int main(void)
     /* Initialize BLE output (NUS for debugging) */
     ret = ble_output_init();
     if (ret != 0) {
-        printk("WARNING: BLE output init failed (err %d)\n", ret);
+        printk("BLE output init: %d\n", ret);
     }
 
     /* Initialize BLE Central (for Xbox controller) */
+    kb_init(on_keyboard_action);
     ret = ble_central_init(&central_callbacks);
     if (ret != 0) {
         printk("ERROR: BLE Central init failed (err %d)\n", ret);
-    }
-
-    /* Initialize HID parser */
-    ret = hid_parser_init();
-    if (ret != 0) {
-        printk("WARNING: HID parser init failed (err %d)\n", ret);
+        return ret;
     }
 
     /* Initialize motor driver */
     ret = motor_driver_init();
     if (ret != 0) {
-        printk("WARNING: Motor driver init failed (err %d)\n", ret);
+        printk("Motor driver init: %d\n", ret);
     }
 
     /* Initialize audio */
     ret = audio_init();
     if (ret != 0) {
-        printk("WARNING: Audio init failed (err %d)\n", ret);
+        printk("Audio init: %d\n", ret);
     }
 
-    /* Initialize motor test mode */
+#ifdef PROXI_MOTOR_TEST
+    /* Bench only. This diagnostic can drive motor GPIOs directly. */
     ret = motor_test_init();
     if (ret != 0) {
-        printk("WARNING: Motor test init failed (err %d)\n", ret);
+        printk("Motor test init: %d\n", ret);
     }
+
+#endif
 
     /* Initialize IR sensors */
     ret = ir_sensors_init();
+    bool ir_ready = ret == 0;
     if (ret != 0) {
-        printk("WARNING: IR sensors init failed (err %d)\n", ret);
+        printk("IR sensors init: %d\n", ret);
     }
 
     /* Initialize autonomous navigation */
     ret = autonav_init();
     if (ret != 0) {
-        printk("WARNING: Autonomous nav init failed (err %d)\n", ret);
+        printk("Autonomous nav init: %d\n", ret);
     }
 
     /* Initialize yaw rate controller */
     ret = yaw_controller_init();
     if (ret != 0) {
-        printk("WARNING: Yaw controller init failed (err %d)\n", ret);
+        printk("Yaw controller init: %d\n", ret);
     }
 
     /* Initialize telemetry */
     ret = telemetry_init();
     if (ret != 0) {
-        printk("WARNING: Telemetry init failed (err %d)\n", ret);
+        printk("Telemetry init: %d\n", ret);
     }
 
     /* Start all threads */
-    sensors_start_thread();
+    if (imu_ready) sensors_start_thread();
     serial_output_start_thread();
     ble_output_start_thread();
-    ble_central_start_thread();
     motor_driver_start_thread();
     audio_start_thread();
+#ifdef PROXI_MOTOR_TEST
     motor_test_start_thread();
-    ir_sensors_start_thread();
+#endif
+    if (ir_ready) ir_sensors_start_thread();
     autonav_start_thread();
     telemetry_start_thread();
-
-    printk("All threads started.\n");
 
     /* Confirm successful boot (resets boot_count for fallback detection) */
     ret = boot_control_confirm_boot();
@@ -1026,20 +1078,59 @@ int main(void)
     update_display_for_state(ROBOT_STATE_IDLE);
 
     /* Play startup sound */
-    audio_play(SOUND_CONNECTED);
+    audio_play(SOUND_STARTUP);
 
     /* Try to auto-reconnect to bonded controller */
     if (ble_central_has_bonded_controller()) {
-        printk("Found bonded controller, starting auto-reconnect...\n");
         ble_central_start_reconnect();
-    } else {
-        printk("Ready. Waiting for controller pairing...\n\n");
     }
 
     /* Main loop - monitor state and handle long press */
     while (1) {
         k_msleep(50);
 
+        if(atomic_cas(&keyboard_request,1,0) && robot_get_state()!=ROBOT_STATE_OTA &&
+           !sensors_is_calibrating() && !fft_busy() && !mag_training()){
+            if(kb_pairing())kb_cancel();
+            else if(kb_status()!=KB_READY){
+                stop_controller_motion();
+                if(!kb_pair()){
+                    ble_prioritize_keyboard();
+                    audio_play(SOUND_PAIRING_START);
+                }
+            }
+        }
+        if(button_b_pressed && kb_pairing())kb_cancel();
+        kb_tick();
+        bench_tick();
+        uint32_t dance_led = dance_tick();
+        if(atomic_get(&kb_motion) && (k_uptime_get_32()-kb_started>=KB_STEP_MS ||
+            kb_status()!=KB_READY || robot_get_state()==ROBOT_STATE_OTA ||
+            sensors_is_calibrating() || fft_busy() || mag_training()))keyboard_release();
+        /* Holding both from idle is a deliberate gamepad reset. Suppress
+         * both single-button actions until both buttons have been released. */
+        static bool combo, combo_done;
+        if (button_a_pressed && button_b_pressed && !long_press_triggered &&
+            !button_b_long_press_triggered && robot_get_state() == ROBOT_STATE_IDLE &&
+            !sensors_is_calibrating()) {
+            combo = true;
+        }
+        if (combo) {
+            long_press_triggered = button_b_long_press_triggered = true;
+            if (!button_a_pressed || !button_b_pressed) {
+                combo_done = true;
+                if (!button_a_pressed && !button_b_pressed) combo = combo_done = false;
+            } else if (!combo_done &&
+                       k_uptime_get() - MAX(button_a_press_time, button_b_press_time) >= 5000) {
+                combo_done = true;
+                int err = ble_central_forget_gamepads();
+                audio_play(err ? SOUND_ERROR : SOUND_CALIBRATION_DONE);
+                mb_display_image(disp, MB_DISPLAY_MODE_SINGLE, 1000,
+                                 err ? &img_error : &img_check, 1);
+                k_msleep(1000);
+                current_display_state = -1;
+            }
+        }
         /* Check for long press on Button A (pairing) */
         if (button_a_pressed && !long_press_triggered) {
             int64_t elapsed = k_uptime_get() - button_a_press_time;
@@ -1050,21 +1141,19 @@ int main(void)
         }
 
         /* Check for long press on Button B (Magnetometer calibration - 3 seconds) */
-        if (button_b_pressed && !button_b_long_press_triggered) {
+        if (button_b_pressed && !button_b_long_press_triggered &&
+            robot_get_state() != ROBOT_STATE_OTA) {
             int64_t elapsed = k_uptime_get() - button_b_press_time;
             if (elapsed >= LONG_PRESS_CAL_MS) {
                 button_b_long_press_triggered = true;
 
                 /* Toggle magnetometer calibration */
-                if (sensors_is_calibrating()) {
+                if (sensors_is_calibrating() || fft_busy()) {
                     /* Already calibrating - can't stop early, just notify */
                     printk("Magnetometer calibration in progress...\n");
                 } else {
                     /* Start magnetometer calibration (30 seconds) */
-                    printk("Starting magnetometer calibration (30s)...\n");
-                    printk("Slowly rotate the device in ALL directions!\n");
-                    sensors_start_calibration();
-                    audio_play(SOUND_PAIRING_START);
+                    audio_play(sensors_start_calibration() ? SOUND_PAIRING_START : SOUND_ERROR);
                 }
             }
         }
@@ -1082,7 +1171,51 @@ int main(void)
         /* Skip display update during calibration (handled separately) */
         /* Skip display update during OTA (handled by ota_display_progress) */
         enum robot_state state = robot_get_state();
-        if (!sensors_is_calibrating() && state != ROBOT_STATE_OTA && !update_emoji_flash()) {
+        /* Keep the passkey on the local matrix. Never print it to NUS or UART. */
+        static int overlay=-1;
+        static uint32_t display_since;
+        static char shown;
+        int code=kb_display_code();
+        int screen=kb_pairing()?(code>=0?code:1000000):ble_waiting_input()?1000001:-1;
+        if(screen!=overlay){
+            overlay=screen;
+            shown=0;
+            display_since=k_uptime_get_32();
+            current_display_state=-1;
+        }
+        if(screen>=0 && state!=ROBOT_STATE_OTA){
+            char next=screen==1000000?'K':screen==1000001?'H':
+                      kb_digit_at((uint32_t)code,k_uptime_get_32()-display_since);
+            if(next!=shown){
+                mb_display_print(disp,MB_DISPLAY_MODE_SINGLE,SYS_FOREVER_MS,"%c",next);
+                shown=next;
+            }
+            continue;
+        }
+        static uint32_t last_dance_led;
+        if (dance_led && state == ROBOT_STATE_CONNECTED) {
+            if (dance_led != last_dance_led) {
+                static struct mb_image frame;
+                for (int i = 0; i < 5; i++)
+                    frame.row[i] = (dance_led >> (20 - 5*i)) & 31;
+                mb_display_image(disp, MB_DISPLAY_MODE_SINGLE, SYS_FOREVER_MS, &frame, 1);
+                last_dance_led = dance_led;
+                current_emoji = NULL;
+                current_display_state = -1;
+            }
+            continue;
+        }
+        last_dance_led = 0;
+        static enum autonav_state last_halt;
+        enum autonav_state halt_state=state==ROBOT_STATE_AUTONOMOUS ?
+                                      autonav_get_state() : AUTONAV_DISABLED;
+        if ((halt_state==AUTONAV_BLOCKED || halt_state==AUTONAV_SURVEYED) && !sensors_is_calibrating()) {
+            if (halt_state!=last_halt) {
+                const struct mb_image *icon=halt_state==AUTONAV_BLOCKED ? &img_error : &img_check;
+                mb_display_image(disp,MB_DISPLAY_MODE_SINGLE,SYS_FOREVER_MS,icon,1);
+                current_display_state=-1;
+            }
+        } else if (!sensors_is_calibrating() && state != ROBOT_STATE_OTA && !update_emoji_flash()) {
             /* Check proximity-based blinking (only when connected) */
             bool show_display = true;
             if (robot_is_controller_connected()) {
@@ -1095,6 +1228,8 @@ int main(void)
             }
         }
 
+        last_halt=halt_state;
+
         /* Handle magnetometer calibration */
         bool is_calibrating = sensors_is_calibrating();
 
@@ -1105,7 +1240,6 @@ int main(void)
                 audio_set_muted(true);  /* Mute other sounds */
                 last_calibration_beep_time = k_uptime_get();
                 calibration_animation_frame = 0;
-                printk("Calibration started - muting other sounds\n");
 
                 /* Show first animation frame */
                 mb_display_image(disp, MB_DISPLAY_MODE_SINGLE, SYS_FOREVER_MS,
@@ -1132,13 +1266,11 @@ int main(void)
             /* Calibration just finished */
             was_calibrating = false;
             audio_set_muted(false);  /* Unmute sounds */
-            printk("Calibration complete - unmuting sounds\n");
 
-            /* Play success sound */
-            audio_play(SOUND_CALIBRATION_DONE);
-
-            /* Show checkmark briefly then return to current state */
-            mb_display_image(disp, MB_DISPLAY_MODE_SINGLE, 1500, &img_check, 1);
+            bool ok = sensors_calibration_succeeded();
+            audio_play(ok ? SOUND_CALIBRATION_DONE : SOUND_ERROR);
+            mb_display_image(disp, MB_DISPLAY_MODE_SINGLE, 1500,
+                             ok ? &img_check : &img_error, 1);
             k_msleep(1500);
             current_display_state = -1;  /* Force display update */
         }

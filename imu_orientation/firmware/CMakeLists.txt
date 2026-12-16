@@ -15,9 +15,16 @@ target_sources(app PRIVATE
     # Core
     src/main.c
     src/robot_state.c
+    src/reset_trace.c
 
     # IMU/Sensors
     src/sensors.c
+    src/heading_filter.c
+    src/mag_model.c
+    src/mag_service.c
+    src/mag_fft.c
+    src/fft_service.c
+    src/sound_bank.c
     src/orientation.c
     src/mahony_filter.c
 
@@ -29,26 +36,46 @@ target_sources(app PRIVATE
 
     # Xbox Controller
     src/ble_central.c
+    src/ble_keyboard.c
+    src/keyboard_hid.c
     src/hid_parser.c
 
     # Actuators
     src/motor_driver.c
     src/audio.c
+    src/bench.c
+    src/dance.c
 
     # Control
     src/yaw_controller.c
 
     # Sensors (additional)
     src/ir_sensors.c
+    src/ir_range.c
+    src/ir_profile.c
 
     # Autonomous Navigation
     src/autonomous_nav.c
+    src/nav_core.c
 
     # OTA/Bootloader
     src/boot_control.c
     src/ota_update.c
 
     # Testing
-    src/motor_test.c
     src/sysid.c
 )
+
+option(PROXI_MOTOR_TEST "Enable direct GPIO tests over serial on the bench" OFF)
+if(PROXI_MOTOR_TEST)
+    target_sources(app PRIVATE src/motor_test.c)
+    target_compile_definitions(app PRIVATE PROXI_MOTOR_TEST)
+endif()
+
+option(PROXI_IR_PROBE "Enable the P12 hardware probe on boot with A held" OFF)
+if(PROXI_IR_PROBE)
+    target_sources(app PRIVATE src/ir_probe.c)
+    target_compile_definitions(app PRIVATE PROXI_IR_PROBE)
+endif()
+
+include(cmake/radio_timer.cmake)

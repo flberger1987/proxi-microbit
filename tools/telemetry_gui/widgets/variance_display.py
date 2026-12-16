@@ -15,8 +15,9 @@ class VarianceDisplayWidget(QWidget):
 
     def __init__(self, window_seconds: float = 10.0, sample_rate: float = 20.0, parent=None):
         super().__init__(parent)
-        self.window_size = int(window_seconds * sample_rate)  # ~200 samples
-        self.heading_errors = deque(maxlen=self.window_size)
+        self.window_ms = int(window_seconds * 1000)
+        self.nominal_ms = int(1000/sample_rate)
+        self.heading_errors = deque(maxlen=1000)
         self.current_variance = 0.0
         self.current_std = 0.0
         self.sample_count = 0
@@ -51,29 +52,28 @@ class VarianceDisplayWidget(QWidget):
         self.count_label.setStyleSheet("color: #555555;")
         layout.addWidget(self.count_label)
 
-    def add_sample(self, heading: float, target_heading: float):
-        """Add a new heading sample and update variance."""
-        # Skip if no valid target
+    def add_sample(self, heading, target_heading, timestamp_ms=None):
+        """Use the last ten seconds of device time, with circular angular errors."""
         if target_heading is None or target_heading < 0:
+            self.reset()
             return
-
-        # Compute heading error with wraparound
-        error = heading - target_heading
-        # Wrap to -180..180
-        error = (error + 180) % 360 - 180
-
-        self.heading_errors.append(error)
+        if timestamp_ms is None:
+            timestamp_ms = self.heading_errors[-1][0] + self.nominal_ms if self.heading_errors else 0
+        while self.heading_errors and ((timestamp_ms - self.heading_errors[0][0]) & 0xFFFFFFFF) >= self.window_ms:
+            self.heading_errors.popleft()
+        self.heading_errors.append((timestamp_ms, math.radians(heading - target_heading)))
         self.sample_count = len(self.heading_errors)
-
-        # Need at least 10 samples for meaningful variance
-        if self.sample_count >= 10:
-            # Compute mean and variance
-            mean = sum(self.heading_errors) / self.sample_count
-            variance = sum((e - mean) ** 2 for e in self.heading_errors) / self.sample_count
-            self.current_variance = variance
-            self.current_std = math.sqrt(variance)
-
-            self._update_display()
+        self.count_label.setText(f"{self.sample_count} samples")
+        if self.sample_count < 10:
+            self.value_label.setText("--")
+            return
+        x = sum(math.cos(e) for _, e in self.heading_errors)
+        y = sum(math.sin(e) for _, e in self.heading_errors)
+        mean = math.atan2(y, x)
+        errors = [(math.degrees(e - mean) + 180) % 360 - 180 for _, e in self.heading_errors]
+        self.current_variance = sum(e * e for e in errors) / self.sample_count
+        self.current_std = math.sqrt(self.current_variance)
+        self._update_display()
 
     def _update_display(self):
         """Update the display with current variance."""
@@ -91,10 +91,6 @@ class VarianceDisplayWidget(QWidget):
             color = "#ff0000"  # Red - poor
 
         self.value_label.setStyleSheet(f"color: {color};")
-
-        # Update sample count
-        fill_percent = 100 * self.sample_count / self.window_size
-        self.count_label.setText(f"{self.sample_count}/{self.window_size} ({fill_percent:.0f}%)")
 
     def reset(self):
         """Reset the variance calculation."""

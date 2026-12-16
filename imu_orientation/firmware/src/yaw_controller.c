@@ -50,8 +50,6 @@ int yaw_controller_init(void)
     last_error = 0.0f;
     last_output = 0.0f;
 
-    printk("Yaw Controller: Initialized (Kp=%.1f, Ki=%.1f, max=%.0f°/s)\n",
-           (double)YAW_KP, (double)YAW_KI, (double)YAW_RATE_MAX);
     return 0;
 }
 
@@ -62,7 +60,6 @@ void yaw_controller_enable(bool enable)
         yaw_controller_reset();
     }
     controller_enabled = enable;
-    printk("Yaw Controller: %s\n", enable ? "ENABLED" : "DISABLED");
 }
 
 bool yaw_controller_is_enabled(void)

@@ -21,6 +21,13 @@ class StatusPanelWidget(QWidget):
         "HEADING_HOLD": "#00CC66",
         "TURNING": "#FFAA00",
         "BACKING_UP": "#FF6666",
+        "CHECKING": "#8fcbff",
+        "SCANNING": "#8fcbff",
+        "SETTLING": "#8fcbff",
+        "VERIFYING": "#8fcbff",
+        "PROBING": "#FFAA00",
+        "BLOCKED": "#FF6666",
+        "SURVEYED": "#55e2ad",
     }
 
     def __init__(self, parent=None):

@@ -51,7 +51,7 @@ struct telemetry_packet {
     /* Motor & Status (4 bytes) */
     int8_t   motor_linear;       /* Linear velocity command (-100 to +100) */
     int8_t   motor_angular;      /* Angular velocity command (-100 to +100) */
-    uint8_t  nav_state;          /* enum autonav_state (0=DISABLED, 1=HEADING_HOLD, 2=TURNING, 3=SCANNING) */
+    uint8_t  nav_state;          /* enum autonav_state, 0..9 */
     uint8_t  flags;              /* Bit 0: autonav_enabled, Bit 1: motors_enabled */
 
     /* Navigation (2 bytes) */
@@ -74,6 +74,8 @@ _Static_assert(sizeof(struct telemetry_packet) == 36,
 /* Flag bit definitions */
 #define TELEMETRY_FLAG_AUTONAV_ENABLED  0x01
 #define TELEMETRY_FLAG_MOTORS_ENABLED   0x02
+#define TELEMETRY_FLAG_HEADING_STALE    0x04
+#define TELEMETRY_FLAG_IR_STALE         0x08
 
 /* ============================================================================
  * Thread Stats Packet Structure (12 bytes)

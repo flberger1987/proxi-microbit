@@ -1,338 +1,175 @@
-/*
- * SPDX-License-Identifier: Apache-2.0
- * Audio Module - PWM Tone Generation
- *
- * Uses PWM on the micro:bit v2 speaker (P0.00) for tone generation.
- */
-
+/* SPDX-License-Identifier: Apache-2.0 */
+/* A single worker owns PWM1. Frequency changes are independent of motor PWM. */
 #include "audio.h"
-#include "robot_state.h"
-
+#include "sound_bank.h"
+#include "fft_service.h"
+#include "mag_service.h"
+#include "autonomous_nav.h"
+#include "ble_keyboard.h"
+#include "ble_central.h"
+#include "dance.h"
+#include "bench.h"
+#include "ir_sensors.h"
+#include "motor_driver.h"
+#include "sensors.h"
 #include <zephyr/kernel.h>
-#include <zephyr/device.h>
 #include <zephyr/drivers/pwm.h>
-#include <zephyr/sys/printk.h>
+#include <zephyr/bluetooth/services/nus.h>
+#include <stdio.h>
+#include <string.h>
 
-/* Thread configuration */
-#define AUDIO_STACK_SIZE 768
-#define AUDIO_PRIORITY 7
-
-K_THREAD_STACK_DEFINE(audio_stack, AUDIO_STACK_SIZE);
+K_THREAD_STACK_DEFINE(audio_stack, 1024);
 static struct k_thread audio_thread_data;
+static const struct pwm_dt_spec speaker = PWM_DT_SPEC_GET(DT_ALIAS(pwm_led0));
+static atomic_t volume = ATOMIC_INIT(100), playing, muted, generation;
+static bool available;
 
-/*
- * PWM device for speaker - micro:bit v2 speaker is on P0.00
- * The board already defines pwm-led0 for the speaker
- */
-#define SPEAKER_NODE DT_ALIAS(pwm_led0)
-
-#if DT_NODE_EXISTS(SPEAKER_NODE)
-static const struct pwm_dt_spec speaker = PWM_DT_SPEC_GET(SPEAKER_NODE);
-#else
-static const struct pwm_dt_spec speaker = {0};
-#endif
-
-/* Audio state */
-static volatile bool is_playing = false;
-static volatile bool is_muted = false;  /* Mutes regular sounds during calibration */
-
-/* ============================================================================
- * Internal Functions
- * ============================================================================ */
-
-/**
- * Set PWM for a specific frequency
- */
-static void set_tone(uint32_t frequency_hz)
+static void output(unsigned hz, unsigned permille)
 {
-    if (!device_is_ready(speaker.dev)) {
+    if (!available)
+        return;
+    if (!hz || !permille) {
+        pwm_set_pulse_dt(&speaker, 0);
         return;
     }
-
-    if (frequency_hz == 0) {
-        /* Silence - set duty cycle to 0 */
+    uint32_t period = 1000000000U / hz;
+    int err = pwm_set_dt(&speaker, period, (uint32_t)((uint64_t)period * permille / 1000));
+    if (err)
         pwm_set_pulse_dt(&speaker, 0);
-    } else {
-        /* Calculate period in nanoseconds */
-        uint32_t period_ns = 1000000000U / frequency_hz;
-        /* 50% duty cycle for square wave */
-        uint32_t pulse_ns = period_ns / 2;
-        pwm_set_dt(&speaker, period_ns, pulse_ns);
-    }
 }
 
-/**
- * Play a sequence of notes
- */
-static void play_melody(const uint16_t *notes, const uint16_t *durations, size_t count)
+static bool allowed(enum sound_event event)
 {
-    is_playing = true;
-    for (size_t i = 0; i < count && is_playing; i++) {
-        set_tone(notes[i]);
-        k_msleep(durations[i]);
-    }
-    set_tone(0);
-    is_playing = false;
+    return available && atomic_get(&volume) > 0 && !fft_busy() && !mag_training() &&
+           (!atomic_get(&muted) || event == SOUND_CALIBRATION_BEEP ||
+            event == SOUND_CALIBRATION_DONE);
 }
 
-/**
- * Pairing start sound - ascending tones
- */
-static void play_pairing_start(void)
+static void audio_thread_fn(void *a, void *b, void *c)
 {
-    static const uint16_t notes[] = {NOTE_C4, NOTE_E4, NOTE_G4};
-    static const uint16_t durations[] = {100, 100, 150};
-    play_melody(notes, durations, ARRAY_SIZE(notes));
-}
-
-/**
- * Connected sound - success melody
- */
-static void play_connected(void)
-{
-    static const uint16_t notes[] = {NOTE_C5, NOTE_E5, NOTE_G5, NOTE_C5};
-    static const uint16_t durations[] = {80, 80, 80, 200};
-    play_melody(notes, durations, ARRAY_SIZE(notes));
-}
-
-/**
- * Disconnected sound - descending tones
- */
-static void play_disconnected(void)
-{
-    static const uint16_t notes[] = {NOTE_G4, NOTE_E4, NOTE_C4};
-    static const uint16_t durations[] = {100, 100, 200};
-    play_melody(notes, durations, ARRAY_SIZE(notes));
-}
-
-/**
- * Obstacle warning sound
- */
-static void play_obstacle(void)
-{
-    static const uint16_t notes[] = {NOTE_A4, 0, NOTE_A4};
-    static const uint16_t durations[] = {50, 30, 50};
-    play_melody(notes, durations, ARRAY_SIZE(notes));
-}
-
-/**
- * Button press click
- */
-static void play_button_press(void)
-{
-    set_tone(NOTE_C5);
-    is_playing = true;
-    k_msleep(30);
-    set_tone(0);
-    is_playing = false;
-}
-
-/**
- * Error sound
- */
-static void play_error(void)
-{
-    static const uint16_t notes[] = {NOTE_C4, 0, NOTE_C4, 0, NOTE_C4};
-    static const uint16_t durations[] = {100, 50, 100, 50, 200};
-    play_melody(notes, durations, ARRAY_SIZE(notes));
-}
-
-/**
- * Shooting/laser sound effect - rapid descending sweep
- */
-static void play_shoot(void)
-{
-    is_playing = true;
-
-    /* Laser "pew pew" - rapid frequency sweep from high to low */
-    for (uint32_t freq = 2000; freq >= 400 && is_playing; freq -= 80) {
-        set_tone(freq);
-        k_usleep(8000);  /* 8ms per step = ~160ms total */
-    }
-
-    /* Short tail */
-    set_tone(300);
-    k_msleep(30);
-    set_tone(0);
-
-    is_playing = false;
-}
-
-/**
- * Machine gun sound effect - rapid bursts of noise
- */
-static void play_machinegun(void)
-{
-    is_playing = true;
-
-    /* Machine gun: rapid alternating high/low tones to simulate rattling */
-    for (int burst = 0; burst < 12 && is_playing; burst++) {
-        /* High frequency burst */
-        set_tone(800 + (burst % 3) * 100);
-        k_usleep(15000);  /* 15ms */
-
-        /* Short silence between shots */
-        set_tone(0);
-        k_usleep(10000);  /* 10ms gap */
-    }
-
-    set_tone(0);
-    is_playing = false;
-}
-
-/**
- * Calibration beep - short high-pitched tick
- */
-static void play_calibration_beep(void)
-{
-    set_tone(NOTE_E5);
-    is_playing = true;
-    k_msleep(50);
-    set_tone(0);
-    is_playing = false;
-}
-
-/**
- * Calibration done - success jingle (ascending fanfare)
- */
-static void play_calibration_done(void)
-{
-    static const uint16_t notes[] = {NOTE_C5, NOTE_E5, NOTE_G5, NOTE_C5, 0, NOTE_G5, NOTE_C5};
-    static const uint16_t durations[] = {100, 100, 100, 150, 50, 100, 300};
-    play_melody(notes, durations, ARRAY_SIZE(notes));
-}
-
-/* ============================================================================
- * Audio Thread
- * ============================================================================ */
-
-static void audio_thread_fn(void *p1, void *p2, void *p3)
-{
-    ARG_UNUSED(p1);
-    ARG_UNUSED(p2);
-    ARG_UNUSED(p3);
-
+    ARG_UNUSED(a);
+    ARG_UNUSED(b);
+    ARG_UNUSED(c);
     enum sound_event event;
-    int ret;
-
-    printk("Audio thread started\n");
-
-    while (1) {
-        /* Wait for sound event */
-        ret = k_msgq_get(&sound_q, &event, K_FOREVER);
-        if (ret != 0) {
+    while (true) {
+        if (k_msgq_get(&sound_q, &event, K_FOREVER))
             continue;
+        atomic_val_t id = atomic_get(&generation);
+        atomic_set(&playing, 1);
+        uint16_t hz, duty;
+        int64_t next = k_uptime_get();
+        for (unsigned t = 0; allowed(event) && atomic_get(&generation) == id &&
+                             sound_frame(event, t, atomic_get(&volume), &hz, &duty);
+             ++t) {
+            output(hz, duty);
+            next += SOUND_TICK_MS;
+            k_sleep(K_TIMEOUT_ABS_MS(next));
         }
-
-        /* Play the appropriate sound */
-        switch (event) {
-        case SOUND_PAIRING_START:
-            play_pairing_start();
-            break;
-        case SOUND_CONNECTED:
-            play_connected();
-            break;
-        case SOUND_DISCONNECTED:
-            play_disconnected();
-            break;
-        case SOUND_OBSTACLE:
-            play_obstacle();
-            break;
-        case SOUND_BUTTON_PRESS:
-            play_button_press();
-            break;
-        case SOUND_ERROR:
-            play_error();
-            break;
-        case SOUND_SHOOT:
-            play_shoot();
-            break;
-        case SOUND_MACHINEGUN:
-            play_machinegun();
-            break;
-        case SOUND_CALIBRATION_BEEP:
-            play_calibration_beep();
-            break;
-        case SOUND_CALIBRATION_DONE:
-            play_calibration_done();
-            break;
-        case SOUND_NONE:
-        default:
-            break;
-        }
+        output(0, 0);
+        atomic_clear(&playing);
     }
 }
-
-/* ============================================================================
- * Public API
- * ============================================================================ */
 
 int audio_init(void)
 {
-    if (!device_is_ready(speaker.dev)) {
-        printk("Audio: Speaker PWM device not ready\n");
-        return -ENODEV;
-    }
-
-    /* Ensure speaker is off */
-    set_tone(0);
-
-    printk("Audio: Initialized\n");
-    return 0;
+    available = device_is_ready(speaker.dev);
+    output(0, 0);
+    return available ? 0 : -ENODEV;
 }
 
 void audio_start_thread(void)
 {
-    k_thread_create(&audio_thread_data, audio_stack,
-                    K_THREAD_STACK_SIZEOF(audio_stack),
-                    audio_thread_fn, NULL, NULL, NULL,
-                    AUDIO_PRIORITY, 0, K_NO_WAIT);
+    k_thread_create(&audio_thread_data, audio_stack, K_THREAD_STACK_SIZEOF(audio_stack),
+                    audio_thread_fn, NULL, NULL, NULL, 7, 0, K_NO_WAIT);
     k_thread_name_set(&audio_thread_data, "audio");
 }
 
 void audio_play(enum sound_event event)
 {
-    /* When muted, only allow calibration sounds */
-    if (is_muted &&
-        event != SOUND_CALIBRATION_BEEP &&
-        event != SOUND_CALIBRATION_DONE) {
+    if (!allowed(event))
         return;
-    }
-
-    /* Non-blocking send to audio queue */
-    k_msgq_put(&sound_q, &event, K_NO_WAIT);
-}
-
-void audio_set_muted(bool muted)
-{
-    is_muted = muted;
-    if (muted) {
-        /* Stop any currently playing sound when entering mute */
+    if (event == SOUND_ERROR || event == SOUND_OBSTACLE)
         audio_stop();
-    }
-}
-
-bool audio_is_muted(void)
-{
-    return is_muted;
-}
-
-void audio_tone(uint32_t frequency_hz, uint32_t duration_ms)
-{
-    is_playing = true;
-    set_tone(frequency_hz);
-    k_msleep(duration_ms);
-    set_tone(0);
-    is_playing = false;
+    k_msgq_put(&sound_q, &event, K_NO_WAIT);
 }
 
 void audio_stop(void)
 {
-    is_playing = false;
-    set_tone(0);
+    atomic_inc(&generation);
+    k_msgq_purge(&sound_q);
 }
 
-bool audio_is_playing(void)
+void audio_set_muted(bool value)
 {
-    return is_playing;
+    atomic_set(&muted, value);
+    if (value)
+        audio_stop();
+}
+
+bool audio_is_muted(void) { return atomic_get(&muted) || !atomic_get(&volume); }
+bool audio_is_playing(void) { return atomic_get(&playing); }
+
+static int decimal(const char *s)
+{
+    if (!*s || strlen(s) > 3)
+        return -1;
+    int v = 0;
+    while (*s) {
+        if (*s < '0' || *s > '9')
+            return -1;
+        v = v * 10 + (*s++ - '0');
+    }
+    return v;
+}
+
+/* An authenticated but neutral pad leaves the driver enabled. Check actual
+ * PWM rather than confusing a live controller with a moving robot. */
+static const char *preview(int event)
+{
+    if (!event) {
+        audio_stop();
+        return "SFX:OK\r\n";
+    }
+    if (event < 0 || event >= SOUND_COUNT)
+        return "SFX:INVALID\r\n";
+    if (!available)
+        return "SFX:DEVICE\r\n";
+    if (!atomic_get(&volume))
+        return "SFX:MUTED\r\n";
+    int8_t walk, turn;
+    motor_get_duty(&walk, &turn);
+    if (walk || turn || autonav_is_enabled())
+        return "SFX:MOTION\r\n";
+    if (!ble_stationary_tools_allowed() || dance_active() || bench_active() || kb_pairing() ||
+        sensors_is_calibrating() || ir_sensors_is_calibrating() || atomic_get(&muted) ||
+        !allowed(event))
+        return "SFX:BUSY\r\n";
+    audio_stop();
+    enum sound_event sound = (enum sound_event)event;
+    return k_msgq_put(&sound_q, &sound, K_NO_WAIT) ? "SFX:BUSY\r\n" : "SFX:OK\r\n";
+}
+
+bool audio_command(struct bt_conn *conn, const char *cmd)
+{
+    char response[24];
+    if (!strcmp(cmd, "VOL?") || !strncmp(cmd, "VOL=", 4)) {
+        if (cmd[3] == '=') {
+            int v = decimal(cmd + 4);
+            if (v < 0 || v > 100) {
+                bt_nus_send(conn, "VOL:ERR\r\n", 9);
+                return true;
+            }
+            atomic_set(&volume, v);
+            if (!v)
+                audio_stop();
+        }
+        int n = snprintf(response, sizeof(response), "VOL:%d\r\n", (int)atomic_get(&volume));
+        if (n > 0 && n < sizeof(response))
+            bt_nus_send(conn, response, n);
+    } else if (!strncmp(cmd, "SFX:", 4)) {
+        const char *reply = preview(decimal(cmd + 4));
+        bt_nus_send(conn, reply, strlen(reply));
+    } else
+        return false;
+    return true;
 }

@@ -21,6 +21,8 @@ Protocol:
 """
 
 import argparse
+from telemetry_stream import frames, rate_hz
+from radar_protocol import NAV_STATES
 import asyncio
 import struct
 import os
@@ -60,22 +62,12 @@ THREAD_NAMES = {
     8: "idle",
 }
 
-# Navigation states
-# Navigation states (must match enum autonav_state in autonomous_nav.h)
-NAV_STATES = {
-    0: "DISABLED",
-    1: "HEADING_HOLD",
-    2: "TURNING",
-    3: "SCANNING",
-}
-
-
 def parse_telemetry(data: bytes) -> dict | None:
     """Parse a telemetry packet from raw bytes."""
     if len(data) != TELEMETRY_SIZE:
         return None
 
-    if data[0] != TELEMETRY_MAGIC:
+    if data[0] != TELEMETRY_MAGIC or data[1] != 1:
         return None
 
     fields = struct.unpack(TELEMETRY_FORMAT, data)
@@ -96,6 +88,8 @@ def parse_telemetry(data: bytes) -> dict | None:
         'nav_state': NAV_STATES.get(fields[11], f"UNKNOWN({fields[11]})"),
         'autonav_enabled': bool(fields[12] & 0x01),
         'motors_enabled': bool(fields[12] & 0x02),
+        'heading_stale': bool(fields[12] & 0x04),
+        'ir_stale': bool(fields[12] & 0x08),
         'target_heading': fields[13] / 10.0 if fields[13] != 0xFFFF else None,
         'raw_accel': (fields[14], fields[15], fields[16]),
         'raw_mag': (fields[17], fields[18], fields[19]),
@@ -107,7 +101,7 @@ def parse_thread_stats(data: bytes) -> dict | None:
     if len(data) != THREAD_STATS_SIZE:
         return None
 
-    if data[0] != THREAD_STATS_MAGIC:
+    if data[0] != THREAD_STATS_MAGIC or data[1] != 1:
         return None
 
     fields = struct.unpack(THREAD_STATS_FORMAT, data)
@@ -134,6 +128,9 @@ def format_telemetry(pkt: dict) -> str:
         f"  Motor: lin={pkt['motor_linear']:4d} ang={pkt['motor_angular']:4d}",
         f"  Nav: {pkt['nav_state']} {'AUTO' if pkt['autonav_enabled'] else 'MANUAL'} {'MTR_ON' if pkt['motors_enabled'] else 'MTR_OFF'}",
     ]
+    if pkt['heading_stale'] or pkt['ir_stale']:
+        lines.append("  Stale: " + ("heading " if pkt['heading_stale'] else "")
+                     + ("IR" if pkt['ir_stale'] else ""))
     if pkt['target_heading'] is not None:
         lines.append(f"  Target: {pkt['target_heading']:.1f}\u00b0")
     # Raw sensor data
@@ -149,7 +146,8 @@ class TelemetryReceiver:
         self.buffer = bytearray()
         self.packet_count = 0
         self.thread_packet_count = 0
-        self.last_timestamp = 0
+        self.last_timestamp = None
+        self.probe = False
         self.last_telemetry = None
         self.thread_stats = {}  # thread_id -> latest stats
         self.rate = 0.0
@@ -168,7 +166,7 @@ class TelemetryReceiver:
             "timestamp_ms,roll,pitch,heading,target_heading,yaw_rate,"
             "ir_left_mm,ir_right_mm,motor_linear,motor_angular,"
             "nav_state,autonav_enabled,motors_enabled,"
-            "raw_ax,raw_ay,raw_az,raw_mx,raw_my,raw_mz\n"
+            "raw_ax,raw_ay,raw_az,raw_mx,raw_my,raw_mz,heading_stale,ir_stale\n"
         )
         self.log_file.flush()
         print(f"Logging to: {log_file}")
@@ -190,7 +188,8 @@ class TelemetryReceiver:
             f"{pkt['motor_linear']},{pkt['motor_angular']},"
             f"{pkt['nav_state']},{int(pkt['autonav_enabled'])},{int(pkt['motors_enabled'])},"
             f"{raw_a[0]},{raw_a[1]},{raw_a[2]},"
-            f"{raw_m[0]},{raw_m[1]},{raw_m[2]}\n"
+            f"{raw_m[0]},{raw_m[1]},{raw_m[2]},"
+            f"{int(pkt['heading_stale'])},{int(pkt['ir_stale'])}\n"
         )
         self.log_file.write(line)
 
@@ -206,53 +205,25 @@ class TelemetryReceiver:
 
     def handle_notification(self, sender, data: bytes):
         """Handle incoming BLE notification."""
-        # Add to buffer
-        self.buffer.extend(data)
-
-        # Process all complete packets
-        while len(self.buffer) >= THREAD_STATS_SIZE:  # Smallest packet
-            # Check first byte for magic
-            magic = self.buffer[0]
-
+        if data.startswith(b"IRP1:P12:"):
+            self.probe = True
+            return
+        if self.probe:
+            return
+        for magic, packet in frames(self.buffer, data):
             if magic == TELEMETRY_MAGIC:
-                if len(self.buffer) < TELEMETRY_SIZE:
-                    break  # Wait for more data
-
-                packet_data = bytes(self.buffer[:TELEMETRY_SIZE])
-                del self.buffer[:TELEMETRY_SIZE]
-
-                pkt = parse_telemetry(packet_data)
-                if pkt:
-                    self.packet_count += 1
-                    self.last_telemetry = pkt
-
-                    # Calculate actual rate
-                    if self.last_timestamp > 0:
-                        dt = pkt['timestamp_ms'] - self.last_timestamp
-                        self.rate = 1000.0 / dt if dt > 0 else 0
-                    self.last_timestamp = pkt['timestamp_ms']
-
-                    # Log to file
-                    self._log_packet(pkt)
-
-                    self._update_display()
-
+                pkt = parse_telemetry(packet)
+                self.packet_count += 1
+                self.last_telemetry = pkt
+                self.rate = rate_hz(self.last_timestamp, pkt['timestamp_ms'])
+                self.last_timestamp = pkt['timestamp_ms']
+                self._log_packet(pkt)
+                self._update_display()
             elif magic == THREAD_STATS_MAGIC:
-                if len(self.buffer) < THREAD_STATS_SIZE:
-                    break  # Wait for more data
-
-                packet_data = bytes(self.buffer[:THREAD_STATS_SIZE])
-                del self.buffer[:THREAD_STATS_SIZE]
-
-                pkt = parse_thread_stats(packet_data)
-                if pkt:
-                    self.thread_packet_count += 1
-                    self.thread_stats[pkt['thread_id']] = pkt
-                    self._update_display()
-
-            else:
-                # Unknown magic, skip one byte
-                del self.buffer[:1]
+                pkt = parse_thread_stats(packet)
+                self.thread_packet_count += 1
+                self.thread_stats[pkt['thread_id']] = pkt
+                self._update_display()
 
     def _update_display(self):
         """Update console display."""
@@ -288,13 +259,13 @@ async def find_robot():
     print()
 
     for device in devices:
-        if device.name and "Ozzy" in device.name:
+        if device.name == "Ozzy":
             print(f"Found robot: {device.name} ({device.address})")
             return device
 
     # Also try IMU-Sensor (legacy name)
     for device in devices:
-        if device.name and "IMU" in device.name:
+        if device.name == "IMU-Sensor":
             print(f"Found robot: {device.name} ({device.address})")
             return device
 
@@ -327,21 +298,28 @@ async def run_console(address: str | None = None, log_file: str | None = None):
 
             # Enable notifications on NUS TX characteristic
             await client.start_notify(NUS_TX_UUID, receiver.handle_notification)
+            await client.write_gatt_char(NUS_RX_UUID, b"IRP?", response=True)
+            await asyncio.sleep(.8)
+            if receiver.probe:
+                print("IR-Messmodus aktiv. Dashboard oder ir-modulation.command verwenden.")
+                return
+            await client.write_gatt_char(NUS_RX_UUID, b"TELEON\n", response=True)
             print("Receiving telemetry... (press Ctrl+C to exit)")
 
             # Keep running
             try:
-                while True:
+                while client.is_connected and not receiver.probe:
                     await asyncio.sleep(1)
             except KeyboardInterrupt:
                 print("\nDisconnecting...")
 
-            await client.stop_notify(NUS_TX_UUID)
+            if client.is_connected:
+                await client.stop_notify(NUS_TX_UUID)
     finally:
         receiver.close()
 
 
-def run_gui(address: str | None = None):
+def run_gui(address: str | None = None, demo=False, mag_demo=False, fft_demo=False, radar_demo=False, virtual=None):
     """Run in GUI mode."""
     try:
         from PyQt6.QtWidgets import QApplication
@@ -373,7 +351,43 @@ def run_gui(address: str | None = None):
     async def start_ble():
         await receiver.connect()
 
-    asyncio.ensure_future(start_ble())
+    if virtual is not None:
+        from telemetry_gui.widgets.virtual import VirtualPanel
+        dashboard.virtual_panel = VirtualPanel(dashboard,virtual)
+        app.aboutToQuit.connect(dashboard.virtual_panel.close_robot)
+    elif radar_demo:
+        dashboard.radar.setup_demo()
+        dashboard.tab_widget.setCurrentWidget(dashboard.radar)
+        dashboard.tab_widget.setTabEnabled(0,False)
+        for tab in (dashboard.ir_probe,dashboard.magnetometer):
+            dashboard.tab_widget.setTabEnabled(dashboard.tab_widget.indexOf(tab),False)
+        dashboard.conn_label.setText("Offline · Simulation")
+        dashboard.conn_label.setStyleSheet("color:#55e2ad;font-weight:bold;")
+        dashboard.statusbar.showMessage("Radar · synthetische Umgebung mit der C-Navigation der Firmware")
+        dashboard.rate_label.setText("Offline")
+    elif fft_demo:
+        dashboard.spectrum.setup_demo()
+        dashboard.tab_widget.setCurrentWidget(dashboard.spectrum)
+        for w in (dashboard.ir_probe, dashboard.magnetometer):
+            dashboard.tab_widget.setTabEnabled(dashboard.tab_widget.indexOf(w),False)
+        dashboard.tab_widget.setTabEnabled(0, False)
+        dashboard.conn_label.setText("Offline · Simulation")
+        dashboard.statusbar.showMessage("FFT · Simulation ohne Funk · Klangvorschau am Mac verfügbar")
+    elif mag_demo:
+        from mag_sim import MagnetometerDemo
+        dashboard.magnetometer.demo = MagnetometerDemo()
+        receiver.connection_changed.emit(True, "Simulation")
+        dashboard.tab_widget.setCurrentWidget(dashboard.magnetometer)
+        dashboard.tab_widget.setTabEnabled(0,False)
+        dashboard.tab_widget.setTabEnabled(dashboard.tab_widget.indexOf(dashboard.ir_probe),False)
+        dashboard.record_button.setEnabled(False)
+        dashboard.statusbar.showMessage("Magnetometer · Offline-Simulation mit Firmware-Code · Zeitraffer 4×")
+    elif demo:
+        from ir_modulation import Demo
+        receiver.probe = Demo()
+        receiver.connection_changed.emit(True, "Simulation")
+    else:
+        asyncio.ensure_future(start_ble())
 
     # Run the event loop
     with loop:
@@ -417,10 +431,23 @@ Examples:
         help='Log telemetry to CSV file (e.g., --log telemetry.csv)'
     )
 
+    demo_mode = parser.add_mutually_exclusive_group()
+    demo_mode.add_argument("--demo", action="store_true", help="IR dashboard simulation without BLE")
+    demo_mode.add_argument("--radar-demo", action="store_true", help="Replay polar navigation with firmware code, without hardware")
+    demo_mode.add_argument("--fft-demo", action="store_true", help="Three FFT recordings without hardware")
+    demo_mode.add_argument("--mag-demo", action="store_true", help="Magnetometer simulation without BLE")
+    demo_mode.add_argument("--virtual-proxi", action="store_true", help="Run the virtual firmware and motors offline")
     args = parser.parse_args()
+    if (args.demo or args.mag_demo or args.fft_demo or args.radar_demo or args.virtual_proxi) and (not args.gui or args.address):
+        parser.error("Simulations require --gui without --address")
 
-    if args.gui:
-        run_gui(args.address)
+    if args.virtual_proxi:
+        import tempfile
+        from virtual_proxi import build
+        with tempfile.TemporaryDirectory() as folder:
+            run_gui(virtual=build(folder))
+    elif args.gui:
+        run_gui(args.address, args.demo, args.mag_demo, args.fft_demo, args.radar_demo)
     else:
         asyncio.run(run_console(args.address, log_file=args.log))
 

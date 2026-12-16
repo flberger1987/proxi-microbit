@@ -11,6 +11,8 @@
  * - Boot pointer switch (A/B slot)
  */
 
+#include "fft_service.h"
+#include "mag_fft.h"
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/flash.h>
@@ -21,14 +23,15 @@
 #include "ota_update.h"
 #include "boot_control.h"
 #include "robot_state.h"
+#include "ble_keyboard.h"
+#include "motor_driver.h"
+#include "sensors.h"
 #include "version.h"
 #include <zephyr/sys/reboot.h>
 
 /* Thread ID getters from other modules */
 extern k_tid_t sensors_get_thread_id(void);
 extern k_tid_t motor_get_thread_id(void);
-extern k_tid_t ir_sensors_get_thread_id(void);
-extern k_tid_t autonav_get_thread_id(void);
 extern k_tid_t telemetry_get_thread_id(void);
 
 /* Track if threads are suspended */
@@ -42,7 +45,11 @@ static bool threads_suspended = false;
 
 /* OTA State persistence magic */
 #define OTA_PERSIST_MAGIC 0x4F544153  /* "OTAS" */
-#define OTA_PERSIST_VERSION 1
+#define OTA_PERSIST_VERSION 2
+/* 128 blocks = seven complete flash pages. Power loss never commits a RAM-only tail. */
+#define CHECKPOINT_BLOCKS 128U
+_Static_assert((CHECKPOINT_BLOCKS * OTA_BLOCK_SIZE) % FLASH_PAGE_SIZE == 0, "OTA checkpoint alignment");
+static bool cold_resume;
 
 /* Page buffer for accumulating blocks before flash write */
 static uint8_t page_buffer[FLASH_PAGE_SIZE] __aligned(4);
@@ -84,6 +91,7 @@ struct ota_persist_state {
     uint32_t firmware_size;
     uint32_t expected_crc;
     uint32_t bytes_received;
+    char firmware_version[16];
     uint32_t checksum;
 } __packed;
 
@@ -123,18 +131,8 @@ static void ota_suspend_threads(void)
         k_thread_suspend(tid);
     }
 
-    /* Suspend IR sensor thread */
-    tid = ir_sensors_get_thread_id();
-    if (tid) {
-        k_thread_suspend(tid);
-    }
-
-    /* Suspend autonomous navigation thread */
-    tid = autonav_get_thread_id();
-    if (tid) {
-        k_thread_suspend(tid);
-    }
-
+    /* IR and navigation pause at loop boundaries. Never suspend either
+     * while P12 is high or the navigation mutex is held. */
     /* Suspend telemetry thread */
     tid = telemetry_get_thread_id();
     if (tid) {
@@ -142,7 +140,6 @@ static void ota_suspend_threads(void)
     }
 
     threads_suspended = true;
-    printk("OTA: Threads suspended\n");
 }
 
 /**
@@ -162,16 +159,6 @@ static void ota_resume_threads(void)
         k_thread_resume(tid);
     }
 
-    tid = autonav_get_thread_id();
-    if (tid) {
-        k_thread_resume(tid);
-    }
-
-    tid = ir_sensors_get_thread_id();
-    if (tid) {
-        k_thread_resume(tid);
-    }
-
     tid = motor_get_thread_id();
     if (tid) {
         k_thread_resume(tid);
@@ -183,7 +170,6 @@ static void ota_resume_threads(void)
     }
 
     threads_suspended = false;
-    printk("OTA: Threads resumed\n");
 }
 
 /* =========================================================================
@@ -216,7 +202,7 @@ static uint16_t ota_crc16_ccitt(const uint8_t *data, size_t len)
  * CRC32-IEEE (uses Zephyr's crc32_ieee)
  * Used for full firmware validation
  */
-static uint32_t calc_firmware_crc32(uint32_t addr, uint32_t size)
+static int calc_firmware_crc32(uint32_t addr, uint32_t size, uint32_t *result)
 {
     const struct device *flash_dev = FLASH_DEVICE;
     uint32_t crc = 0;
@@ -228,7 +214,7 @@ static uint32_t calc_firmware_crc32(uint32_t addr, uint32_t size)
         size_t chunk = MIN(remaining, sizeof(buf));
         int ret = flash_read(flash_dev, addr + offset, buf, chunk);
         if (ret != 0) {
-            return 0;
+            return ret;
         }
 
         crc = crc32_ieee_update(crc, buf, chunk);
@@ -236,7 +222,8 @@ static uint32_t calc_firmware_crc32(uint32_t addr, uint32_t size)
         remaining -= chunk;
     }
 
-    return crc;
+    *result = crc;
+    return 0;
 }
 
 /* =========================================================================
@@ -269,7 +256,8 @@ static int flush_page_buffer(void)
 
     /* Write in chunks to avoid blocking BLE for too long */
     uint32_t write_addr = page_buffer_addr;
-    uint16_t remaining = page_buffer_offset;
+    /* The flash driver requires word-aligned writes, including the final block. */
+    uint16_t remaining = (page_buffer_offset + 3u) & ~3u;
     uint16_t buf_offset = 0;
     int ret;
 
@@ -396,6 +384,7 @@ static int save_ota_state(void)
     ps.firmware_size = ota_ctx.firmware_size;
     ps.expected_crc = ota_ctx.expected_crc;
     ps.bytes_received = ota_ctx.bytes_received;
+    memcpy(ps.firmware_version, ota_ctx.version, sizeof(ps.firmware_version));
     ps.checksum = calc_persist_checksum(&ps);
 
     int ret = flash_erase(flash_dev, OTA_STATE_ADDR, OTA_STATE_SIZE);
@@ -440,6 +429,18 @@ static int load_ota_state(void)
         return -EINVAL;
     }
 
+    bool complete = ps.state == OTA_STATE_VALIDATE;
+    if (ps.target_slot != boot_control_get_inactive_slot() ||
+        boot_control_is_slot_valid(ps.target_slot) ||
+        ps.firmware_size < 8 || ps.firmware_size > boot_control_get_slot_size(ps.target_slot) ||
+        ps.total_blocks != (ps.firmware_size + OTA_BLOCK_SIZE - 1) / OTA_BLOCK_SIZE ||
+        (complete ? (ps.last_block != ps.total_blocks || ps.bytes_received != ps.firmware_size)
+                  : (ps.state != OTA_STATE_TRANSFER || ps.last_block >= ps.total_blocks ||
+                     ps.last_block % CHECKPOINT_BLOCKS ||
+                     ps.bytes_received != ps.last_block * OTA_BLOCK_SIZE))) return -EINVAL;
+
+    memcpy(ota_ctx.version, ps.firmware_version, sizeof(ota_ctx.version));
+    ota_ctx.version[15] = 0;
     /* Restore state */
     ota_ctx.state = ps.state;
     ota_ctx.target_slot = ps.target_slot;
@@ -451,19 +452,10 @@ static int load_ota_state(void)
     ota_ctx.slot_addr = boot_control_get_slot_addr(ota_ctx.target_slot);
     ota_ctx.slot_size = boot_control_get_slot_size(ota_ctx.target_slot);
 
-    /* Setup page buffer for next write position */
-    uint32_t written = ota_ctx.bytes_received;
-    page_buffer_addr = ota_ctx.slot_addr + (written / FLASH_PAGE_SIZE) * FLASH_PAGE_SIZE;
-    page_buffer_offset = written % FLASH_PAGE_SIZE;
-
-    /* If we have a partial page, we need to read it back */
-    if (page_buffer_offset > 0) {
-        ret = flash_read(flash_dev, page_buffer_addr, page_buffer, page_buffer_offset);
-        if (ret != 0) {
-            return ret;
-        }
-    }
-
+    page_buffer_addr = ota_ctx.slot_addr + ps.bytes_received;
+    page_buffer_offset = 0;
+    memset(page_buffer, 0xff, sizeof(page_buffer));
+    cold_resume = true;
     return 0;
 }
 
@@ -542,7 +534,8 @@ static int send_status(uint8_t resp_type)
 
     struct ota_status *status = (struct ota_status *)&resp_buf[2];
     status->state = ota_ctx.state;
-    status->target_slot = ota_ctx.target_slot;
+    status->target_slot = ota_ctx.state == OTA_STATE_IDLE ?
+                          boot_control_get_inactive_slot() : ota_ctx.target_slot;
     status->last_block = ota_ctx.last_block;
     status->total_blocks = ota_ctx.total_blocks;
     status->firmware_size = ota_ctx.firmware_size;
@@ -561,6 +554,9 @@ static int send_status(uint8_t resp_type)
  */
 static int handle_cmd_init(const uint8_t *data, uint16_t len)
 {
+    /* Do not suspend a running controller or navigation session. */
+    enum robot_state state = robot_get_state();
+    if (motor_is_active() || kb_pairing() || fft_busy() || sensors_is_calibrating() || (state != ROBOT_STATE_IDLE && state != ROBOT_STATE_OTA)) return send_error(OTA_ERR_STATE);
     if (len < 2 + sizeof(struct ota_init_payload)) {
         return send_error(OTA_ERR_INVALID);
     }
@@ -571,39 +567,50 @@ static int handle_cmd_init(const uint8_t *data, uint16_t len)
 
     const struct ota_init_payload *init = (const struct ota_init_payload *)&data[2];
 
-    /* Validate size */
+    if (boot_control_init()) return send_error(OTA_ERR_FLASH);
+#if defined(CONFIG_FLASH_LOAD_OFFSET)
+    /* Also protect the running image when the bootloader used a fallback slot. */
+    if (boot_control_get_slot_addr(boot_control_get_active_slot()) != CONFIG_FLASH_LOAD_OFFSET)
+        return send_error(OTA_ERR_STATE);
+#endif
+    bool resume = data[1] == OTA_CMD_RESUME;
+    if (resume && (ota_ctx.state != OTA_STATE_SUSPENDED ||
+                   ota_ctx.target_slot != boot_control_get_inactive_slot() ||
+                   ota_ctx.firmware_size != init->size || ota_ctx.expected_crc != init->crc32 ||
+                   strncmp(ota_ctx.version, init->version, 15))) {
+        return send_error(OTA_ERR_STATE);
+    }
+    if (!resume && (init->size < 8 ||
+        init->size > boot_control_get_slot_size(boot_control_get_inactive_slot()))) {
+        return send_error(OTA_ERR_SIZE);
+    }
+    if (!resume && clear_ota_state()) return send_error(OTA_ERR_FLASH);
     ota_ctx.target_slot = boot_control_get_inactive_slot();
     ota_ctx.slot_addr = boot_control_get_slot_addr(ota_ctx.target_slot);
     ota_ctx.slot_size = boot_control_get_slot_size(ota_ctx.target_slot);
 
-    if (init->size > ota_ctx.slot_size || init->size == 0) {
-        return send_error(OTA_ERR_SIZE);
-    }
-
     /* Store parameters */
-    ota_ctx.firmware_size = init->size;
-    ota_ctx.expected_crc = init->crc32;
-    ota_ctx.total_blocks = (init->size + OTA_BLOCK_SIZE - 1) / OTA_BLOCK_SIZE;
-    ota_ctx.last_block = 0;
-    ota_ctx.bytes_received = 0;
-    memcpy(ota_ctx.version, init->version, sizeof(ota_ctx.version));
-    ota_ctx.version[15] = '\0';
-
-    /* Setup page buffer */
-    page_buffer_addr = ota_ctx.slot_addr;
-    page_buffer_offset = 0;
-    memset(page_buffer, 0xFF, FLASH_PAGE_SIZE);
-
-    /* Setup erase */
-    ota_ctx.erase_offset = 0;
+    if (!resume) {
+        if (boot_control_mark_slot_invalid(ota_ctx.target_slot)) return send_error(OTA_ERR_FLASH);
+        ota_ctx.firmware_size = init->size;
+        ota_ctx.expected_crc = init->crc32;
+        ota_ctx.total_blocks = (init->size + OTA_BLOCK_SIZE - 1) / OTA_BLOCK_SIZE;
+        ota_ctx.last_block = 0;
+        ota_ctx.bytes_received = 0;
+        memcpy(ota_ctx.version, init->version, sizeof(ota_ctx.version));
+        ota_ctx.version[15] = 0;
+        page_buffer_addr = ota_ctx.slot_addr;
+        page_buffer_offset = 0;
+        memset(page_buffer, 0xff, sizeof(page_buffer));
+    }
     ota_ctx.erase_total = (init->size + FLASH_PAGE_SIZE - 1) & ~(FLASH_PAGE_SIZE - 1);
+    /* A live reconnect retains the partially filled RAM page. After a reboot,
+     * erase only the uncommitted tail, including pages written since checkpoint. */
+    ota_ctx.erase_offset = !resume ? 0 :
+        (cold_resume && ota_ctx.bytes_received < init->size ?
+         ota_ctx.bytes_received : ota_ctx.erase_total);
+    cold_resume = false;
 
-    /* Mark target slot as invalid before erasing */
-    boot_control_mark_slot_invalid(ota_ctx.target_slot);
-
-    printk("OTA: slot %c, %u B\n", ota_ctx.target_slot == SLOT_A ? 'A' : 'B', ota_ctx.firmware_size);
-
-    /* Disable motors and suspend non-essential threads during OTA */
     extern void motor_enable(bool enable);
     extern void motor_emergency_stop(void);
     motor_emergency_stop();
@@ -626,7 +633,7 @@ static int handle_cmd_init(const uint8_t *data, uint16_t len)
         if (ret < 0) {
             ota_ctx.state = OTA_STATE_IDLE;
             ota_resume_threads();  /* CRITICAL: Resume threads on error! */
-            motor_enable(true);    /* Re-enable motors */
+            motor_enable(false);
             robot_set_state(ROBOT_STATE_IDLE);
             return send_error(OTA_ERR_FLASH);
         }
@@ -636,11 +643,13 @@ static int handle_cmd_init(const uint8_t *data, uint16_t len)
         k_sleep(K_MSEC(50));
     }
 
-    ota_ctx.state = OTA_STATE_TRANSFER;
-
-    /* Save state for resume */
-    save_ota_state();
-
+    ota_ctx.state = ota_ctx.bytes_received == init->size ? OTA_STATE_VALIDATE : OTA_STATE_TRANSFER;
+    if (!resume && save_ota_state()) {
+        ota_ctx.state = OTA_STATE_IDLE;
+        ota_resume_threads();
+        robot_set_state(ROBOT_STATE_IDLE);
+        return send_error(OTA_ERR_FLASH);
+    }
     return send_status(OTA_RESP_READY);
 }
 
@@ -666,7 +675,7 @@ static int handle_cmd_data(const uint8_t *data, uint16_t len)
     /* Check block number */
     uint16_t expected_block = ota_ctx.last_block + 1;
 
-    if (block_num == ota_ctx.last_block) {
+    if (block_num && block_num == ota_ctx.last_block) {
         return send_ack(block_num);
     }
 
@@ -682,6 +691,8 @@ static int handle_cmd_data(const uint8_t *data, uint16_t len)
 
     /* Check if this is the last block with padding */
     uint32_t remaining = ota_ctx.firmware_size - ota_ctx.bytes_received;
+    if (block_len != OTA_BLOCK_SIZE && block_len != MIN(remaining, OTA_BLOCK_SIZE))
+        return send_nak(block_num, OTA_ERR_SIZE);
     if (remaining < block_len) {
         block_len = remaining;  /* Truncate to actual firmware size */
     }
@@ -692,7 +703,7 @@ static int handle_cmd_data(const uint8_t *data, uint16_t len)
         /* CRITICAL: Resume threads on flash error! */
         ota_resume_threads();
         extern void motor_enable(bool enable);
-        motor_enable(true);
+        motor_enable(false);
         robot_set_state(ROBOT_STATE_IDLE);
         ota_ctx.state = OTA_STATE_IDLE;
         clear_ota_state();
@@ -702,20 +713,12 @@ static int handle_cmd_data(const uint8_t *data, uint16_t len)
     ota_ctx.last_block = block_num;
     ota_ctx.bytes_received += block_len;
 
-    /* Debug: Log first, milestone, and last blocks */
-    if (block_num == 1 || block_num == ota_ctx.total_blocks) {
-        printk("OTA: blk %u/%u, %u/%u B\n",
-               block_num, ota_ctx.total_blocks,
-               ota_ctx.bytes_received, ota_ctx.firmware_size);
-    }
-
     /* Update progress display only every 44 blocks (~4% = 1 LED per update) */
     if ((block_num % 44) == 0 || block_num == ota_ctx.total_blocks) {
         ota_display_progress(ota_get_progress());
     }
 
-    /* Save state periodically for resume (every 100 blocks) */
-    if ((block_num % 100) == 0) {
+    if (block_num < ota_ctx.total_blocks && block_num % CHECKPOINT_BLOCKS == 0) {
         save_ota_state();
     }
 
@@ -727,7 +730,7 @@ static int handle_cmd_data(const uint8_t *data, uint16_t len)
             /* CRITICAL: Resume threads on final flush error! */
             ota_resume_threads();
             extern void motor_enable(bool enable);
-            motor_enable(true);
+            motor_enable(false);
             robot_set_state(ROBOT_STATE_IDLE);
             ota_ctx.state = OTA_STATE_IDLE;
             clear_ota_state();
@@ -749,19 +752,7 @@ static int handle_cmd_query(const uint8_t *data, uint16_t len)
     ARG_UNUSED(data);
     ARG_UNUSED(len);
 
-    /* If we were suspended, try to load saved state */
-    if (ota_ctx.state == OTA_STATE_IDLE) {
-        int ret = load_ota_state();
-        if (ret == 0 && ota_ctx.state == OTA_STATE_TRANSFER) {
-            ota_ctx.state = OTA_STATE_SUSPENDED;
-        }
-    }
-
-    /* If suspended, move back to transfer on query */
-    if (ota_ctx.state == OTA_STATE_SUSPENDED) {
-        ota_ctx.state = OTA_STATE_TRANSFER;
-    }
-
+    /* Status reads must never arm an update or restart an interrupted transfer. */
     return send_status(OTA_RESP_STATUS);
 }
 
@@ -780,8 +771,8 @@ static int handle_cmd_abort(const uint8_t *data, uint16_t len)
     memset(&ota_ctx, 0, sizeof(ota_ctx));
     ota_ctx.state = OTA_STATE_IDLE;
 
-    /* Return to idle display */
-    robot_set_state(ROBOT_STATE_IDLE);
+    /* Do not overwrite an active controller state on an unsolicited abort. */
+    if (robot_get_state() == ROBOT_STATE_OTA) robot_set_state(ROBOT_STATE_IDLE);
 
     /* Resume threads after OTA abort */
     ota_resume_threads();
@@ -803,10 +794,22 @@ static int handle_cmd_validate(const uint8_t *data, uint16_t len)
         return send_error(OTA_ERR_STATE);
     }
 
-    printk("OTA: Validating %u bytes at 0x%08X...\n",
-           ota_ctx.firmware_size, ota_ctx.slot_addr);
-
-    uint32_t actual_crc = calc_firmware_crc32(ota_ctx.slot_addr, ota_ctx.firmware_size);
+    uint32_t vector[2], actual_crc = 0;
+    if (flash_read(FLASH_DEVICE, ota_ctx.slot_addr, vector, sizeof(vector)) ||
+        calc_firmware_crc32(ota_ctx.slot_addr, ota_ctx.firmware_size, &actual_crc)) {
+        return send_error(OTA_ERR_FLASH);
+    }
+    if (ota_ctx.target_slot != boot_control_get_inactive_slot() ||
+        vector[0] <= 0x20000000u || vector[0] > 0x20020000u || (vector[0] & 3u) ||
+        !(vector[1] & 1u) || vector[1] < ota_ctx.slot_addr + sizeof(vector) ||
+        vector[1] >= ota_ctx.slot_addr + ota_ctx.firmware_size) {
+        ota_display_error();
+        clear_ota_state();
+        ota_ctx.state = OTA_STATE_IDLE;
+        robot_set_state(ROBOT_STATE_IDLE);
+        ota_resume_threads();
+        return send_error(OTA_ERR_INVALID);
+    }
 
     printk("OTA: CRC exp=0x%08X act=0x%08X\n", ota_ctx.expected_crc, actual_crc);
 
@@ -831,8 +834,6 @@ static int handle_cmd_validate(const uint8_t *data, uint16_t len)
         return send_response(resp_buf, 10);
     }
 
-    printk("OTA: OK\n");
-
     /* Show success animation */
     ota_display_success();
 
@@ -843,7 +844,6 @@ static int handle_cmd_validate(const uint8_t *data, uint16_t len)
     if (last_dot != NULL) {
         build_num = (uint32_t)strtoul(last_dot + 1, NULL, 10);
     }
-    printk("OTA: Version=%s, Build=%u\n", ota_ctx.version, build_num);
 
     /* Mark slot as valid with build number for version tracking */
     int ret = boot_control_mark_slot_valid(ota_ctx.target_slot,
@@ -854,7 +854,7 @@ static int handle_cmd_validate(const uint8_t *data, uint16_t len)
         /* CRITICAL: Resume threads on boot control error! */
         ota_resume_threads();
         extern void motor_enable(bool enable);
-        motor_enable(true);
+        motor_enable(false);
         robot_set_state(ROBOT_STATE_IDLE);
         ota_ctx.state = OTA_STATE_IDLE;
         return send_error(OTA_ERR_FLASH);
@@ -866,7 +866,7 @@ static int handle_cmd_validate(const uint8_t *data, uint16_t len)
         /* CRITICAL: Resume threads on boot control error! */
         ota_resume_threads();
         extern void motor_enable(bool enable);
-        motor_enable(true);
+        motor_enable(false);
         robot_set_state(ROBOT_STATE_IDLE);
         ota_ctx.state = OTA_STATE_IDLE;
         return send_error(OTA_ERR_FLASH);
@@ -943,7 +943,11 @@ static int handle_cmd_backup_ack(const uint8_t *data, uint16_t len)
     /* Check if all blocks have been sent */
     if (ota_ctx.backup_block >= ota_ctx.backup_total_blocks) {
         /* Backup complete */
-        uint32_t crc = calc_firmware_crc32(ota_ctx.slot_addr, ota_ctx.backup_size);
+        uint32_t crc;
+        if (calc_firmware_crc32(ota_ctx.slot_addr, ota_ctx.backup_size, &crc)) {
+            ota_ctx.state = OTA_STATE_IDLE;
+            return send_error(OTA_ERR_FLASH);
+        }
 
         resp_buf[0] = OTA_MAGIC;
         resp_buf[1] = OTA_RESP_BACKUP_DONE;
@@ -1024,6 +1028,7 @@ int ota_process_packet(const uint8_t *data, uint16_t len)
     uint8_t cmd = data[1];
 
     switch (cmd) {
+    case OTA_CMD_RESUME:
     case OTA_CMD_INIT:
         return handle_cmd_init(data, len);
 
@@ -1062,9 +1067,8 @@ bool ota_is_active(void)
 
 void ota_on_disconnect(void)
 {
-    if (ota_ctx.state == OTA_STATE_TRANSFER) {
+    if (ota_ctx.state == OTA_STATE_TRANSFER || ota_ctx.state == OTA_STATE_VALIDATE) {
         ota_ctx.state = OTA_STATE_SUSPENDED;
-        save_ota_state();
     } else if (ota_ctx.state == OTA_STATE_BACKUP) {
         ota_ctx.state = OTA_STATE_IDLE;
     }

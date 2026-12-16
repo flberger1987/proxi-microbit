@@ -121,7 +121,7 @@ class PIDTuningWidget(QWidget):
         # YAW_MAX (maximum yaw rate)
         params_layout.addWidget(QLabel("YAW_MAX:"), 5, 0)
         self.yaw_max_spin = QDoubleSpinBox()
-        self.yaw_max_spin.setRange(1.0, 40.0)
+        self.yaw_max_spin.setRange(2.0, 40.0)
         self.yaw_max_spin.setSingleStep(1.0)
         self.yaw_max_spin.setDecimals(1)
         self.yaw_max_spin.setValue(self.DEFAULTS['yaw_max'])

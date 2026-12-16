@@ -9,7 +9,6 @@
 #ifndef ROBOT_STATE_H
 #define ROBOT_STATE_H
 
-#include <zephyr/kernel.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -60,10 +59,12 @@ enum sound_event {
     SOUND_OBSTACLE,         /* Warning beep */
     SOUND_BUTTON_PRESS,     /* Short click */
     SOUND_ERROR,            /* Error tone */
-    SOUND_SHOOT,            /* Laser/shooting sound effect */
-    SOUND_MACHINEGUN,       /* Machine gun rattle */
-    SOUND_CALIBRATION_BEEP, /* Short beep during calibration */
-    SOUND_CALIBRATION_DONE, /* Success jingle for calibration complete */
+    SOUND_CHIRP,            /* Inquisitive robot chirp */
+    SOUND_TRILL,            /* Fast syncopated arpeggio */
+    SOUND_CALIBRATION_BEEP,
+    SOUND_CALIBRATION_DONE,
+    SOUND_STARTUP,
+    SOUND_COUNT
 };
 
 /* ============================================================================
@@ -77,6 +78,7 @@ enum sound_event {
 struct motor_cmd {
     int16_t linear;     /* Forward/backward: -100 to +100 */
     int16_t angular;    /* Turn left/right: -100 to +100 */
+    uint32_t generation; /* Assigned by the driver to reject pre-stop commands. */
     bool emergency_stop; /* Immediate stop */
 };
 
@@ -98,15 +100,9 @@ struct motor_cmd {
 #define XBOX_BTN_LSTICK     0x0100
 #define XBOX_BTN_RSTICK     0x0200
 #define XBOX_BTN_XBOX       0x0400
+#define XBOX_BTN_SHARE      0x0800
 
-/**
- * D-Pad values (hat switch) for PS5 Wireless Controller BLE
- * PS5 uses 1-indexed format with 0 as neutral:
- * 0=Neutral, 1=Up, 2=Up-Right, 3=Right, 4=Down-Right,
- * 5=Down, 6=Down-Left, 7=Left, 8=Up-Left
- *
- * Note: Xbox uses 0-indexed (0=Up, 8=Neutral) but we support PS5 here
- */
+/* Xbox BLE hat switch: neutral = 0, clockwise directions 1 through 8. */
 #define XBOX_DPAD_NONE      0x00  /* Neutral - no direction pressed */
 #define XBOX_DPAD_UP        0x01
 #define XBOX_DPAD_UP_RIGHT  0x02
@@ -179,6 +175,7 @@ void robot_set_state(enum robot_state state);
  * Check if Xbox controller is connected
  */
 bool robot_is_controller_connected(void);
+bool robot_calibrate_parked(void);
 
 /* ============================================================================
  * OTA Display Functions (defined in main.c)

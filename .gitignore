@@ -34,3 +34,12 @@ __pycache__/
 # Temporary files
 *.tmp
 *.bak
+
+# Local development environment
+.venv/
+imu_orientation/firmware/.build_number
+messungen/ir/
+messungen/magnetometer/
+messungen/fft/
+messungen/radar/
+messungen/tanz/

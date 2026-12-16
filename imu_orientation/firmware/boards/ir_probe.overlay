@@ -1,0 +1,3 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Either the normal Zephyr ADC driver OR the boot-time IR probe owns SAADC. */
+&adc { zephyr,deferred-init; };

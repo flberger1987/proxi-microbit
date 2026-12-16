@@ -17,6 +17,8 @@
  * @return 0 on success, negative errno on failure
  */
 int motor_driver_init(void);
+struct motor_cmd;
+int motor_submit(struct motor_cmd *cmd);
 
 /**
  * Start the motor driver thread
@@ -51,6 +53,9 @@ void motor_emergency_stop(void);
  * @return true if any motor is active
  */
 bool motor_is_active(void);
+
+/* Signed PWM duties after activation threshold and minimum duty scaling. */
+void motor_get_duty(int8_t *walk, int8_t *turn);
 
 /**
  * Enable/disable motor output
