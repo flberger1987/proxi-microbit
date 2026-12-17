@@ -45,7 +45,7 @@ struct mag_calibration {
 };
 
 /* Current calibration version - increment when struct changes */
-#define MAG_CAL_VERSION 2
+#define MAG_CAL_VERSION 3  /* hardware offset cancellation enabled */
 
 /**
  * Calculate roll and pitch from accelerometer data

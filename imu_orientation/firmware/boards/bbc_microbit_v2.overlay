@@ -140,13 +140,13 @@
 /*
  * Code partition selection:
  * - Default: Slot A (0x02000) for direct flash
- * - OTA to Slot B: Build with -DTARGET_SLOT=B
+ * - OTA to Slot B: Apply boards/slot_b.overlay
  *
  * The build script queries active slot and builds for inactive slot.
  */
 / {
     chosen {
-        /* Default to Slot A - overridden by Kconfig for Slot B builds */
+        /* Default to Slot A - overridden by overlay for Slot B builds */
         zephyr,code-partition = &slot0_partition;
     };
 };
@@ -195,3 +195,6 @@
         };
     };
 };
+
+/* Continuous conversion with sensor-side offset cancellation. */
+&lsm303agr_magn { cancel-offset; };

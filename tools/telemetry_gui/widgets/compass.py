@@ -7,9 +7,12 @@ Shows a circular compass with cardinal directions and heading needle.
 import math
 from typing import Optional
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel
-from PyQt6.QtCore import Qt, QRectF, QPointF
-from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QFont, QFontMetrics
+from display_text import Message
+from PyQt6.QtCore import QPointF
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
+from PyQt6.QtWidgets import QWidget
+
+from ..i18n import tr
 
 
 class CompassWidget(QWidget):
@@ -107,7 +110,7 @@ class CompassWidget(QWidget):
                 painter.drawText(
                     int(lx - text_rect.width() / 2),
                     int(ly + text_rect.height() / 4),
-                    label
+                    tr(self, label)
                 )
 
         # Draw target heading marker (if set)
@@ -160,20 +163,20 @@ class CompassWidget(QWidget):
         font = QFont("Monospace", 12, QFont.Weight.Bold)
         painter.setFont(font)
 
-        hdg_text = f"HDG: {self.heading:.1f}\u00b0"
+        hdg_text = Message("HDG: {}°", format(self.heading, ".1f"))
         fm = QFontMetrics(font)
         painter.drawText(
             int(cx - fm.horizontalAdvance(hdg_text) / 2),
             int(text_y),
-            hdg_text
+            tr(self, hdg_text)
         )
 
         if self.target_heading is not None:
             text_y += 18
             painter.setPen(self.target_color)
-            tgt_text = f"TGT: {self.target_heading:.1f}\u00b0"
+            tgt_text = Message("TGT: {}°", format(self.target_heading, ".1f"))
             painter.drawText(
                 int(cx - fm.horizontalAdvance(tgt_text) / 2),
                 int(text_y),
-                tgt_text
+                tr(self, tgt_text)
             )

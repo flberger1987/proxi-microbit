@@ -4,9 +4,11 @@ Status Panel Widget showing navigation state and mode.
 Displays nav state, mode, and motor status with color coding.
 """
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont
+from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
+
+from ..i18n import Label
 
 
 class StatusPanelWidget(QWidget):
@@ -21,6 +23,13 @@ class StatusPanelWidget(QWidget):
         "HEADING_HOLD": "#00CC66",
         "TURNING": "#FFAA00",
         "BACKING_UP": "#FF6666",
+        "CHECKING": "#8fcbff",
+        "SCANNING": "#8fcbff",
+        "SETTLING": "#8fcbff",
+        "VERIFYING": "#8fcbff",
+        "PROBING": "#FFAA00",
+        "BLOCKED": "#FF6666",
+        "SURVEYED": "#55e2ad",
     }
 
     def __init__(self, parent=None):
@@ -36,7 +45,7 @@ class StatusPanelWidget(QWidget):
         layout.setSpacing(8)
 
         # Title
-        title = QLabel("STATUS")
+        title = Label("STATUS")
         title.setFont(QFont("Monospace", 10, QFont.Weight.Bold))
         title.setStyleSheet("color: #cccccc;")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -44,10 +53,10 @@ class StatusPanelWidget(QWidget):
 
         # Nav state
         nav_layout = QHBoxLayout()
-        nav_label = QLabel("Nav:")
+        nav_label = Label("Nav:")
         nav_label.setFont(QFont("Monospace", 9))
         nav_label.setStyleSheet("color: #aaaaaa;")
-        self.nav_value = QLabel("DISABLED")
+        self.nav_value = Label("DISABLED")
         self.nav_value.setFont(QFont("Monospace", 9, QFont.Weight.Bold))
         self.nav_value.setStyleSheet("color: #888888;")
         nav_layout.addWidget(nav_label)
@@ -57,10 +66,10 @@ class StatusPanelWidget(QWidget):
 
         # Mode
         mode_layout = QHBoxLayout()
-        mode_label = QLabel("Mode:")
+        mode_label = Label("Mode:")
         mode_label.setFont(QFont("Monospace", 9))
         mode_label.setStyleSheet("color: #aaaaaa;")
-        self.mode_value = QLabel("MANUAL")
+        self.mode_value = Label("MANUAL")
         self.mode_value.setFont(QFont("Monospace", 9, QFont.Weight.Bold))
         self.mode_value.setStyleSheet("color: #888888;")
         mode_layout.addWidget(mode_label)
@@ -70,10 +79,10 @@ class StatusPanelWidget(QWidget):
 
         # Motors
         motors_layout = QHBoxLayout()
-        motors_label = QLabel("Motors:")
+        motors_label = Label("Motors:")
         motors_label.setFont(QFont("Monospace", 9))
         motors_label.setStyleSheet("color: #aaaaaa;")
-        self.motors_value = QLabel("OFF")
+        self.motors_value = Label("OFF")
         self.motors_value.setFont(QFont("Monospace", 9, QFont.Weight.Bold))
         self.motors_value.setStyleSheet("color: #888888;")
         motors_layout.addWidget(motors_label)
@@ -89,10 +98,10 @@ class StatusPanelWidget(QWidget):
 
         # Connection
         conn_layout = QHBoxLayout()
-        conn_label = QLabel("BLE:")
+        conn_label = Label("BLE:")
         conn_label.setFont(QFont("Monospace", 9))
         conn_label.setStyleSheet("color: #aaaaaa;")
-        self.conn_value = QLabel("Disconnected")
+        self.conn_value = Label("Disconnected")
         self.conn_value.setFont(QFont("Monospace", 9, QFont.Weight.Bold))
         self.conn_value.setStyleSheet("color: #FF6666;")
         conn_layout.addWidget(conn_label)
@@ -102,10 +111,10 @@ class StatusPanelWidget(QWidget):
 
         # Rate
         rate_layout = QHBoxLayout()
-        rate_label = QLabel("Rate:")
+        rate_label = Label("Rate:")
         rate_label.setFont(QFont("Monospace", 9))
         rate_label.setStyleSheet("color: #aaaaaa;")
-        self.rate_value = QLabel("0.0 Hz")
+        self.rate_value = Label("0.0 Hz")
         self.rate_value.setFont(QFont("Monospace", 9, QFont.Weight.Bold))
         self.rate_value.setStyleSheet("color: #888888;")
         rate_layout.addWidget(rate_label)
@@ -141,7 +150,7 @@ class StatusPanelWidget(QWidget):
     def update_connection(self, connected: bool, device_name: str = ""):
         """Update connection status display."""
         if connected:
-            self.conn_value.setText(f"Connected")
+            self.conn_value.setText("Connected")
             self.conn_value.setStyleSheet("color: #00CC66;")
         else:
             self.conn_value.setText("Disconnected")

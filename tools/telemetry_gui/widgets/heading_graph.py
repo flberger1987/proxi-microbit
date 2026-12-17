@@ -4,12 +4,14 @@ Heading Graph Widget using pyqtgraph.
 Shows heading history over time with optional target heading line.
 """
 
-import numpy as np
 from typing import Optional
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout
-from PyQt6.QtGui import QColor
+import numpy as np
 import pyqtgraph as pg
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import QVBoxLayout, QWidget
+
+from ..i18n import Plot
 
 
 class HeadingGraphWidget(QWidget):
@@ -19,13 +21,10 @@ class HeadingGraphWidget(QWidget):
         super().__init__(parent)
 
         self.history_seconds = history_seconds
-        self.max_samples = int(history_seconds * 25)  # ~25 Hz max
-
-        # Data buffers
-        self.heading_data = np.zeros(self.max_samples)
-        self.target_data = np.full(self.max_samples, np.nan)
-        self.time_data = np.linspace(-history_seconds, 0, self.max_samples)
-        self.sample_index = 0
+        self.time_data = np.array([])
+        self.heading_data = np.array([])
+        self.target_data = np.array([])
+        self.last_ms = None
 
         self._setup_ui()
 
@@ -37,7 +36,7 @@ class HeadingGraphWidget(QWidget):
         pg.setConfigOptions(antialias=True)
 
         # Create plot widget with dark background
-        self.plot_widget = pg.PlotWidget()
+        self.plot_widget = Plot()
         self.plot_widget.setBackground(QColor(13, 13, 13))  # #0d0d0d
         self.plot_widget.setTitle("Heading", color='#aaaaaa', size='10pt')
 
@@ -73,23 +72,22 @@ class HeadingGraphWidget(QWidget):
 
         layout.addWidget(self.plot_widget)
 
-    def add_sample(self, heading: float, target: Optional[float] = None):
-        """Add a new heading sample to the graph."""
-        # Shift data left
-        self.heading_data = np.roll(self.heading_data, -1)
-        self.target_data = np.roll(self.target_data, -1)
-
-        # Add new sample at the end
-        self.heading_data[-1] = heading
-        self.target_data[-1] = target if target is not None else np.nan
-
-        # Update plots
-        self.heading_line.setData(self.time_data, self.heading_data)
-        self.target_line.setData(self.time_data, self.target_data)
+    def add_sample(self, heading: float, target: Optional[float] = None, timestamp_ms=None):
+        """Show device time, including missing packets and 32-bit uptime wrap."""
+        elapsed = .05
+        if timestamp_ms is not None and self.last_ms is not None:
+            elapsed = ((timestamp_ms - self.last_ms) & 0xFFFFFFFF) / 1000
+        self.last_ms = timestamp_ms
+        self.time_data = np.append(self.time_data - elapsed, 0)
+        keep = self.time_data >= -self.history_seconds
+        self.time_data = self.time_data[keep][-1000:]
+        self.heading_data = np.append(self.heading_data, heading)[keep][-1000:]
+        self.target_data = np.append(self.target_data, target if target is not None else np.nan)[keep][-1000:]
+        self.heading_line.setData(self.time_data, self.heading_data, connect='finite')
+        self.target_line.setData(self.time_data, self.target_data, connect='finite')
 
     def clear_data(self):
-        """Clear all data from the graph."""
-        self.heading_data = np.zeros(self.max_samples)
-        self.target_data = np.full(self.max_samples, np.nan)
-        self.heading_line.setData(self.time_data, self.heading_data)
-        self.target_line.setData(self.time_data, self.target_data)
+        self.last_ms = None
+        self.time_data = self.heading_data = self.target_data = np.array([])
+        self.heading_line.clear()
+        self.target_line.clear()

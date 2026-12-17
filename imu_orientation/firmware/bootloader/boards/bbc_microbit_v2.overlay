@@ -68,3 +68,6 @@
 &flash_controller {
     status = "okay";
 };
+
+/* Have the linker enforce the same 8 KiB limit as the application. */
+/ { chosen { zephyr,code-partition = &boot_partition; }; };

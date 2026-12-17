@@ -20,10 +20,16 @@
  * Autonomous navigation state machine
  */
 enum autonav_state {
-    AUTONAV_DISABLED,           /* Navigation disabled, manual control */
-    AUTONAV_HEADING_HOLD,       /* Driving forward with continuous heading correction */
-    AUTONAV_TURNING,            /* Turning to new target heading (in place) */
-    AUTONAV_SCANNING,           /* Obstacle detected: scanning left/right for best path */
+    AUTONAV_DISABLED,     /* Navigation disabled, manual control */
+    AUTONAV_HEADING_HOLD, /* Driving forward with continuous heading correction */
+    AUTONAV_TURNING,      /* Turning to new target heading (in place) */
+    AUTONAV_SCANNING,     /* Turning toward a sector */
+    AUTONAV_CHECKING,     /* Validate the starting direction */
+    AUTONAV_SETTLING,     /* Motors off, sample a scan position */
+    AUTONAV_VERIFYING,    /* Recheck the selected direction before moving */
+    AUTONAV_PROBING,      /* Limited forward step */
+    AUTONAV_BLOCKED,      /* Latched until explicit input */
+    AUTONAV_SURVEYED,     /* Scan-only request finished */
 };
 
 /* ============================================================================
@@ -31,33 +37,24 @@ enum autonav_state {
  * ============================================================================ */
 
 /* Motor speeds for autonomous navigation */
-#define AUTONAV_SPEED_LINEAR     100  /* Forward speed (100%) */
-#define AUTONAV_SPEED_ANGULAR    60   /* Turn speed */
-#define AUTONAV_SPEED_BACKUP    -50   /* Backup speed */
+#define AUTONAV_SPEED_LINEAR 65
+#define AUTONAV_PROBE_LINEAR 28
 
 /* Heading control - PI controller with anti-windup for continuous correction */
-#define HEADING_KP               0.5f  /* Proportional gain (reduced from 1.0 for smoother response) */
-#define HEADING_KI               0.05f /* Integral gain (eliminates steady-state error) */
-#define HEADING_KD               0.1f  /* Derivative gain (damps oscillations) */
-#define HEADING_D_MAX            5.0f  /* Maximum D term contribution (°/s) */
-#define HEADING_I_MAX            5.0f  /* Integral windup limit (°/s contribution) */
-#define HEADING_TOLERANCE        2.0f  /* Target reached when error < this (degrees) */
-#define AUTONAV_YAW_RATE_MAX    12.0f  /* Maximum yaw rate for autonomous nav (°/s) - reduced for stability */
+#define HEADING_KP 0.5f        /* Proportional gain (reduced from 1.0 for smoother response) */
+#define HEADING_KI 0.05f       /* Integral gain (eliminates steady-state error) */
+#define HEADING_KD 0.1f        /* Derivative gain (damps oscillations) */
+#define HEADING_D_MAX 5.0f     /* Maximum D term contribution (°/s) */
+#define HEADING_I_MAX 5.0f     /* Integral windup limit (°/s contribution) */
+#define HEADING_TOLERANCE 2.0f /* Target reached when error < this (degrees) */
+#define AUTONAV_YAW_RATE_MAX                                                                       \
+    12.0f /* Maximum yaw rate for autonomous nav (°/s) - reduced for stability */
 
-/* Turning control parameters (in-place rotation to target heading) */
-#define TURNING_KP               0.8f  /* Proportional gain: 90° error → 72% speed */
-#define TURNING_MIN_YAW_RATE    10.0f  /* Minimum yaw rate for turning (°/s) */
-
-/* Obstacle parameters */
-#define OBSTACLE_DIST_STOP       250.0f  /* Stop and scan if closer than this (mm) */
-#define OBSTACLE_DIST_SLOW       400.0f  /* Slow down if closer than this (mm) */
-
-/* Scanning parameters */
-#define SCAN_ANGLE               90.0f  /* How far to look left/right (degrees) */
-
-/* Timing (ms) */
-#define AUTONAV_TURNING_TIMEOUT  30000 /* Max time for turning (30 sec) */
-#define SCAN_SETTLE_TIME         300   /* Wait time after reaching scan position (ms) */
+/* Provisional distances and timings. Validate on the assembled hexapod. */
+#define OBSTACLE_DIST_STOP 250
+#define OBSTACLE_DIST_SLOW 400
+#define SCAN_SETTLE_TIME 300
+#define AUTONAV_TURNING_TIMEOUT 30000
 
 /* ============================================================================
  * Public API
@@ -80,6 +77,9 @@ void autonav_start_thread(void);
  * Robot will start exploring and avoiding obstacles
  */
 void autonav_enable(void);
+void autonav_survey(void);
+void autonav_radar_request(void);
+void autonav_radar_stream(void);
 
 /**
  * Disable autonomous navigation mode
@@ -144,7 +144,8 @@ void autonav_set_pid_params(float kp, float ki, float kd, float i_max, float d_m
  * @param d_max Output: Derivative term limit (may be NULL)
  * @param yaw_max Output: Maximum yaw rate command (may be NULL)
  */
-void autonav_get_pid_params(float *kp, float *ki, float *kd, float *i_max, float *d_max, float *yaw_max);
+void autonav_get_pid_params(float *kp, float *ki, float *kd, float *i_max, float *d_max,
+                            float *yaw_max);
 
 /**
  * Save PID parameters to flash

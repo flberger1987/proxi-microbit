@@ -94,6 +94,7 @@ class OtaCommand(IntEnum):
     DATA = 0x02      # Send block: block_num(2B), crc16(2B), data(224B)
     QUERY = 0x03     # Query status
     ABORT = 0x04     # Abort transfer
+    RESUME = 0x08      # Explicitly resume the matching image
     VALIDATE = 0x05  # Trigger CRC validation
     BACKUP_REQ = 0x06   # Request backup
     BACKUP_ACK = 0x07   # Acknowledge backup block
@@ -104,6 +105,7 @@ class OtaResponse(IntEnum):
     READY = 0x01       # Ready status struct
     ACK = 0x02         # Block acknowledged
     NAK = 0x03         # Block rejected (retransmit)
+    STATUS = 0x04
     VALID_OK = 0x05    # Validation successful
     VALID_FAIL = 0x06  # Validation failed
     BACKUP_DATA = 0x07 # Backup data block
@@ -230,6 +232,8 @@ class OtaUploader:
         self.response_event = asyncio.Event()
         self.response_data: Optional[bytes] = None
         self.last_block_acked = -1
+        self.version_event = asyncio.Event()
+        self.active_slot = None
         self.connected = False
 
     async def find_device(self) -> Optional[str]:
@@ -252,6 +256,12 @@ class OtaUploader:
 
     def _notification_handler(self, sender, data: bytes):
         """Handle incoming BLE notifications."""
+        if data.startswith(b"VER:"):
+            for part in data.strip().split(b","):
+                if part in (b"SLOT:A", b"SLOT:B"):
+                    self.active_slot = int(part == b"SLOT:B")
+                    self.version_event.set()
+            return
         # Check for OTA response (starts with 0xF0)
         if len(data) >= 2 and data[0] == OTA_PREFIX:
             self.response_data = data
@@ -328,31 +338,34 @@ class OtaUploader:
             print(f"Invalid response: {response.hex()}")
             return None
 
-        resp_code = response[1]
+        if len(response) != 20 or response[1] not in (OtaResponse.STATUS, OtaResponse.READY):
+            return None
+        state, target, last, blocks, size, crc, received = struct.unpack_from("<BBHHIII", response, 2)
+        return dict(state=state, target_slot=target, last_block=last, total_blocks=blocks,
+                    expected_size=size, expected_crc=crc, received_size=received)
 
-        if resp_code == OtaResponse.READY:
-            # Parse status struct
-            # Expected: prefix(1), code(1), state(1), last_block(2), total_blocks(2),
-            #           expected_size(4), received_size(4), crc32(4)
-            if len(response) >= 18:
-                fields = struct.unpack('<BBBHHIIIs', response[:18] + b'\x00')
-                return {
-                    'state': fields[2],
-                    'last_block': fields[3],
-                    'total_blocks': fields[4],
-                    'expected_size': fields[5],
-                    'received_size': fields[6],
-                    'expected_crc': fields[7],
-                }
-            return {'raw': response.hex()}
-        else:
-            return {'response_code': resp_code, 'raw': response.hex()}
+    async def matches_inactive_slot(self, firmware: bytes) -> bool:
+        # VER works on firmware predating the corrected status packet.
+        if len(firmware) < 8 or len(firmware) > 0x3D000 or not self.client:
+            return False
+        self.version_event.clear()
+        self.active_slot = None
+        await self.client.write_gatt_char(NUS_RX_UUID, b"VER", response=True)
+        try:
+            await asyncio.wait_for(self.version_event.wait(), OTA_TIMEOUT_FAST)
+        except asyncio.TimeoutError:
+            return False
+        base = 0x3F000 if self.active_slot == 0 else 0x2000
+        sp, pc = struct.unpack_from("<II", firmware)
+        return (0x20000000 < sp <= 0x20020000 and sp % 4 == 0 and pc % 2 == 1
+                and base + 8 <= pc < base + len(firmware))
 
     async def init_transfer(
         self,
         size: int,
         crc: int,
-        version: str
+        version: str,
+        resume: bool = False,
     ) -> bool:
         """Initialize OTA transfer."""
         # Pad/truncate version to 16 bytes
@@ -363,7 +376,7 @@ class OtaUploader:
         cmd = struct.pack(
             '<BBII',
             OTA_PREFIX,
-            OtaCommand.INIT,
+            OtaCommand.RESUME if resume else OtaCommand.INIT,
             size,
             crc
         ) + ver_bytes
@@ -376,7 +389,14 @@ class OtaUploader:
             print("Init timeout - no response from device")
             return False
 
-        if len(response) >= 2 and response[1] == OtaResponse.READY:
+        if len(response) == 20 and response[1] == OtaResponse.READY:
+            state, slot, last, total, length, checksum, received = struct.unpack_from("<BBHHIII", response, 2)
+            if (state not in (3, 5) or length != size or checksum != crc or
+                    (self.active_slot is not None and slot != 1-self.active_slot) or
+                    total != (size+223)//224 or last > total or
+                    received != min(last*224,size) or (not resume and last)):
+                return False
+            self.last_block_acked = last
             print("Device ready for transfer")
             return True
         elif len(response) >= 2 and response[1] == OtaResponse.NAK:
@@ -558,8 +578,12 @@ class OtaUploader:
                     print(f"\nUnexpected response: code={resp_code}")
                     return None
 
-        # Trim to actual size
+        # Final ACK returns the device CRC and releases its backup state.
+        done = await self._send_command(struct.pack("<BBH", OTA_PREFIX, OtaCommand.BACKUP_ACK, block_num))
         firmware_data = bytes(firmware_data[:backup_size])
+        if (not done or len(done) != 10 or done[1] != OtaResponse.BACKUP_DONE
+                or struct.unpack_from("<II", done, 2) != (backup_size, crc32(firmware_data))):
+            return None
         print(f"Backup complete: {len(firmware_data)} bytes")
 
         return firmware_data
@@ -579,9 +603,15 @@ class OtaUploader:
         print(f"CRC32: 0x{firmware_crc:08X}")
         print(f"Version: {version}")
 
-        # Initialize transfer
-        if not await self.init_transfer(firmware_size, firmware_crc, version):
+        if not await self.matches_inactive_slot(firmware):
+            print("Update stopped. Check the inactive slot and the image start address.")
             return False
+        if resume_from < 0 or resume_from > total_blocks:
+            return False
+        if not await self.init_transfer(firmware_size, firmware_crc, version, resume_from > 0):
+            return False
+        # Only the firmware knows which bytes survived a power cycle.
+        resume_from = self.last_block_acked
 
         # Send blocks
         start_time = time.time()
@@ -606,7 +636,7 @@ class OtaUploader:
 
                 if not await self.send_block(block_num, block_data):
                     print(f"\nFailed at block {block_num}")
-                    print(f"Resume with: --resume {block_num - 1}")
+                    print(f"Resume with: --resume {max(1, block_num - 1)}")
                     return False
 
                 bytes_sent = end
@@ -648,7 +678,7 @@ async def main_upload(args):
         print(f"Detected version: {version}")
 
         # Backup current firmware first (unless --no-backup)
-        if not args.no_backup:
+        if not args.no_backup and not args.resume:
             backup_data = await uploader.backup_firmware()
             if backup_data:
                 # Save backup
@@ -784,7 +814,7 @@ Examples:
         type=int,
         default=0,
         metavar='BLOCK',
-        help='Resume upload from specified block number'
+        help="Request resume using the last known block. The device confirms its checkpoint"
     )
 
     parser.add_argument(

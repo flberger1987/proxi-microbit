@@ -27,21 +27,10 @@ K_MSGQ_DEFINE(sound_q, sizeof(enum sound_event), 8, 4);
  * ============================================================================ */
 
 static enum robot_state current_state = ROBOT_STATE_IDLE;
-static struct k_mutex state_mutex;
-static bool state_mutex_initialized = false;
-
-static void ensure_mutex_init(void)
-{
-    if (!state_mutex_initialized) {
-        k_mutex_init(&state_mutex);
-        state_mutex_initialized = true;
-    }
-}
+static K_MUTEX_DEFINE(state_mutex);
 
 enum robot_state robot_get_state(void)
 {
-    ensure_mutex_init();
-
     enum robot_state state;
     k_mutex_lock(&state_mutex, K_FOREVER);
     state = current_state;
@@ -51,8 +40,6 @@ enum robot_state robot_get_state(void)
 
 void robot_set_state(enum robot_state state)
 {
-    ensure_mutex_init();
-
     k_mutex_lock(&state_mutex, K_FOREVER);
     current_state = state;
     k_mutex_unlock(&state_mutex);
@@ -60,5 +47,6 @@ void robot_set_state(enum robot_state state)
 
 bool robot_is_controller_connected(void)
 {
-    return robot_get_state() == ROBOT_STATE_CONNECTED;
+    enum robot_state state = robot_get_state();
+    return state == ROBOT_STATE_CONNECTED || state == ROBOT_STATE_AUTONOMOUS;
 }

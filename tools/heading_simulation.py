@@ -205,9 +205,7 @@ def find_walking_segment(df, motor_threshold=50):
 
 def main():
     parser = argparse.ArgumentParser(description='Heading stability simulation')
-    parser.add_argument('csv_file', nargs='?',
-                        default='../2026-01-27_18-49-24_telemetrie.csv',
-                        help='Telemetry CSV file')
+    parser.add_argument('csv_file', type=Path, help='Path to a telemetry CSV file')
     parser.add_argument('--alpha', type=float, default=0.05,
                         help='Reference gravity filter alpha (default: 0.05)')
     parser.add_argument('--plot', action='store_true', default=True,
@@ -216,10 +214,9 @@ def main():
                         help='Save plot to file')
     args = parser.parse_args()
 
-    # Resolve path relative to script location
-    csv_path = Path(__file__).parent / args.csv_file
-    if not csv_path.exists():
-        csv_path = Path(args.csv_file)
+    csv_path = args.csv_file.expanduser()
+    if not csv_path.is_file():
+        parser.error(f"Telemetry file not found: {csv_path}")
 
     print(f"Loading telemetry from: {csv_path}")
     df = load_telemetry(csv_path)

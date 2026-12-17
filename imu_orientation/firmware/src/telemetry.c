@@ -5,8 +5,12 @@
  * Streams packed binary telemetry data at ~20Hz over BLE NUS.
  */
 
+#include "fft_service.h"
+#include "dance.h"
+#include "mag_fft.h"
 #include "telemetry.h"
 #include "sensors.h"
+#include "mag_service.h"
 #include "motor_driver.h"
 #include "ir_sensors.h"
 #include "autonomous_nav.h"
@@ -23,7 +27,7 @@
  * Thread Configuration
  * ============================================================================ */
 
-#define TELEMETRY_STACK_SIZE    1024
+#define TELEMETRY_STACK_SIZE    2048
 #define TELEMETRY_PRIORITY      8       /* Lower priority than sensors/motors */
 #define TELEMETRY_INTERVAL_MS   50      /* 20 Hz update rate */
 
@@ -93,7 +97,6 @@ static void discover_threads(void)
     }
     printk("Thread monitoring: %d/%d threads found\n", count, THREAD_ID_COUNT);
 #else
-    printk("Thread monitoring: disabled (CONFIG_THREAD_MONITOR not set)\n");
 #endif
 }
 
@@ -205,10 +208,10 @@ static void telemetry_thread_fn(void *p1, void *p2, void *p3)
     int8_t motor_linear, motor_angular;
     int ret;
 
-    printk("Telemetry thread started (20 Hz)\n");
-
     while (1) {
         /* Note: Thread is suspended during OTA via k_thread_suspend() */
+
+        fft_stream();
 
         /* Only send if enabled and NUS is connected with notifications */
         if (!telemetry_enabled || !smp_bt_is_connected() || !ble_output_is_enabled()) {
@@ -252,8 +255,11 @@ static void telemetry_thread_fn(void *p1, void *p2, void *p3)
             pkt.flags |= TELEMETRY_FLAG_MOTORS_ENABLED;
         }
 
+        if (!sensors_heading_fresh()) pkt.flags |= TELEMETRY_FLAG_HEADING_STALE;
+        if (!ir_sensors_fresh()) pkt.flags |= TELEMETRY_FLAG_IR_STALE;
+
         /* === Target heading === */
-        float target = autonav_get_target_heading();
+        float target = dance_active() ? dance_target() : autonav_get_target_heading();
         if (target < 0.0f) {
             pkt.target_heading_x10 = 0xFFFF;  /* Invalid marker */
         } else {
@@ -276,6 +282,9 @@ static void telemetry_thread_fn(void *p1, void *p2, void *p3)
             }
         }
 
+        mag_service_stream();
+        autonav_radar_stream();
+
         /* === Send thread stats packet (round-robin, one per cycle) === */
         send_thread_stats();
 
@@ -289,7 +298,6 @@ static void telemetry_thread_fn(void *p1, void *p2, void *p3)
 
 int telemetry_init(void)
 {
-    printk("Telemetry module initialized\n");
     return 0;
 }
 

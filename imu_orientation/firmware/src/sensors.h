@@ -26,25 +26,27 @@ struct sensor_msg {
 /* Initialize sensors (accelerometer and magnetometer) */
 int sensors_init(void);
 
-/* Start the sensor reading thread (50 Hz) */
+/* Start the sensor reading thread (20 Hz) */
 void sensors_start_thread(void);
+k_tid_t sensors_get_thread_id(void);
 
 /* Start magnetometer calibration
  * User should rotate the device in all directions
- * Calibration runs for approximately 10 seconds
+ * Calibration runs for approximately 30 seconds
  */
-void sensors_start_calibration(void);
+bool sensors_start_calibration(void);
+bool sensors_calibration_succeeded(void);
+bool sensors_heading_fresh(void);
+struct nav_input;
+void sensors_navigation_sample(struct nav_input *out);
 
 /* Check if calibration is in progress */
 bool sensors_is_calibrating(void);
 
-/* Get current calibration data */
-const struct mag_calibration *sensors_get_calibration(void);
-
-/* Get current heading (thread-safe, updated at 50Hz) */
+/* Get current heading (thread-safe, updated at 20Hz) */
 float sensors_get_heading(void);
 
-/* Get current yaw rate in degrees/second (thread-safe, updated at 50Hz) */
+/* Get current yaw rate in degrees/second (thread-safe, updated at 20Hz) */
 float sensors_get_yaw_rate(void);
 
 /* Set current motor command for Kalman filter prediction (called by motor driver) */

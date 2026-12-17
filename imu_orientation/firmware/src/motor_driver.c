@@ -62,6 +62,10 @@ static const struct pwm_dt_spec turn_right = {0};
 
 /* Motor state */
 static volatile bool motors_enabled = false;
+static bool driver_ready;
+static atomic_t pwm_pair;
+static K_MUTEX_DEFINE(output_lock);
+static uint32_t generation;
 
 /* Current motor command (for telemetry) */
 static volatile int8_t current_cmd_linear = 0;
@@ -162,8 +166,24 @@ static void set_turn_motor(int16_t direction)
     }
 }
 
+static int8_t signed_duty(int16_t cmd)
+{
+    cmd = motor_clamp(cmd,-100,100);
+    if (cmd >= -ACTIVATION_THRESHOLD && cmd <= ACTIVATION_THRESHOLD) return 0;
+    int percent = percent_to_pulse(cmd < 0 ? -cmd : cmd) / (PWM_PERIOD_NS / 100);
+    return cmd < 0 ? -percent : percent;
+}
+
+void motor_get_duty(int8_t *walk, int8_t *turn)
+{
+    uint32_t pair = motors_enabled ? (uint32_t)atomic_get(&pwm_pair) : 0;
+    *walk = (int8_t)pair;
+    *turn = (int8_t)(pair >> 8);
+}
+
 static void stop_all_motors(void)
 {
+    atomic_clear(&pwm_pair);
     if (device_is_ready(walk_fwd.dev)) {
         pwm_set_dt(&walk_fwd, PWM_PERIOD_NS, 0);
     }
@@ -191,9 +211,8 @@ static void motor_thread_fn(void *p1, void *p2, void *p3)
     struct motor_cmd cmd;
     int16_t current_linear = 0;
     int16_t current_angular = 0;
+    uint32_t last_command = 0, seen = 0;
     int ret;
-
-    printk("Hexapod motor driver thread started (PWM)\n");
 
     while (1) {
         /* Note: Thread is suspended during OTA via k_thread_suspend() */
@@ -201,7 +220,13 @@ static void motor_thread_fn(void *p1, void *p2, void *p3)
         /* Check for new motor command */
         ret = k_msgq_get(&motor_cmd_q, &cmd, K_MSEC(20));
 
-        if (ret == 0) {
+        k_mutex_lock(&output_lock, K_FOREVER);
+        if (seen != generation) {
+            current_linear = current_angular = 0;
+            seen = generation;
+        }
+        if (ret == 0 && cmd.generation == generation) {
+            last_command = k_uptime_get_32();
             if (cmd.emergency_stop) {
                 current_linear = 0;
                 current_angular = 0;
@@ -217,6 +242,14 @@ static void motor_thread_fn(void *p1, void *p2, void *p3)
             }
         }
 
+        /* Stop on stale motion commands, including a stalled navigation thread. */
+        if (motors_enabled && k_uptime_get_32() - last_command > 750 &&
+            (current_linear || current_angular || yaw_controller_get_target() != 0.0f)) {
+            current_linear = current_angular = 0;
+            yaw_controller_reset();
+            printk("Motor: stale command\n");
+        }
+
         /* Update motors if enabled */
         if (motors_enabled) {
             int16_t angular_output;
@@ -229,18 +262,6 @@ static void motor_thread_fn(void *p1, void *p2, void *p3)
                 /* Update controller and get motor output */
                 angular_output = yaw_controller_update(measured_rate);
 
-                /* Debug output every 200ms for tuning */
-                static int64_t last_debug = 0;
-                int64_t now = k_uptime_get();
-                if (now - last_debug >= 200) {
-                    last_debug = now;
-                    float target = yaw_controller_get_target();
-                    float err, integ, out;
-                    yaw_controller_get_debug(&err, &integ, &out);
-                    printk("YAW,%.1f,%.1f,%d,%.1f,%.1f\n",
-                           (double)target, (double)measured_rate, angular_output,
-                           (double)err, (double)integ);
-                }
             } else {
                 /* Direct pass-through */
                 angular_output = current_angular;
@@ -248,6 +269,8 @@ static void motor_thread_fn(void *p1, void *p2, void *p3)
 
             set_walk_motor(current_linear);
             set_turn_motor(angular_output);
+            atomic_set(&pwm_pair, (uint8_t)signed_duty(current_linear) |
+                        ((uint32_t)(uint8_t)signed_duty(angular_output) << 8));
 
             /* Update telemetry with ACTUAL output (not input command) */
             current_cmd_linear = (int8_t)current_linear;
@@ -256,9 +279,12 @@ static void motor_thread_fn(void *p1, void *p2, void *p3)
             /* Feed motor command to Kalman filter for prediction */
             sensors_set_motor_cmd((float)angular_output);
         } else {
+            current_linear = current_angular = 0;
+            current_cmd_linear = current_cmd_angular = 0;
             stop_all_motors();
             sensors_set_motor_cmd(0.0f);
         }
+        k_mutex_unlock(&output_lock);
     }
 }
 
@@ -281,11 +307,8 @@ int motor_driver_init(void)
     /* Ensure all motors are stopped */
     stop_all_motors();
 
-    printk("Hexapod Motor Driver initialized (PWM)\n");
-    printk("  Walk: P13 (fwd) / P14 (bwd)\n");
-    printk("  Turn: P15 (left) / P16 (right)\n");
-
-    return (walk_ok && turn_ok) ? 0 : -ENODEV;
+    driver_ready = walk_ok && turn_ok;
+    return driver_ready ? 0 : -ENODEV;
 }
 
 void motor_driver_start_thread(void)
@@ -309,7 +332,7 @@ void motor_set_speeds(int16_t left_percent, int16_t right_percent)
         .angular = (right_percent - left_percent) / 2,
         .emergency_stop = false,
     };
-    k_msgq_put(&motor_cmd_q, &cmd, K_NO_WAIT);
+    if (motor_submit(&cmd)) motor_emergency_stop();
 }
 
 void motor_set_velocity(int16_t linear, int16_t angular)
@@ -319,18 +342,34 @@ void motor_set_velocity(int16_t linear, int16_t angular)
         .angular = motor_clamp(angular, -100, 100),
         .emergency_stop = false,
     };
-    k_msgq_put(&motor_cmd_q, &cmd, K_NO_WAIT);
+    if (motor_submit(&cmd)) motor_emergency_stop();
+}
+
+int motor_submit(struct motor_cmd *cmd)
+{
+    k_mutex_lock(&output_lock, K_FOREVER);
+    cmd->generation = generation;
+    int err = motors_enabled ? k_msgq_put(&motor_cmd_q, cmd, K_NO_WAIT) : -EACCES;
+    k_mutex_unlock(&output_lock);
+    return err;
+}
+
+/* Stop even if the worker has been suspended or just dequeued a command. */
+static void halt_locked(void)
+{
+    ++generation;
+    k_msgq_purge(&motor_cmd_q);
+    stop_all_motors();
+    current_cmd_linear = current_cmd_angular = 0;
+    yaw_controller_reset();
+    sensors_set_motor_cmd(0.0f);
 }
 
 void motor_emergency_stop(void)
 {
-    struct motor_cmd cmd = {
-        .linear = 0,
-        .angular = 0,
-        .emergency_stop = true,
-    };
-    k_msgq_purge(&motor_cmd_q);
-    k_msgq_put(&motor_cmd_q, &cmd, K_NO_WAIT);
+    k_mutex_lock(&output_lock, K_FOREVER);
+    halt_locked();
+    k_mutex_unlock(&output_lock);
 }
 
 bool motor_is_active(void)
@@ -340,11 +379,10 @@ bool motor_is_active(void)
 
 void motor_enable(bool enable)
 {
-    motors_enabled = enable;
-    printk("Motors %s\n", enable ? "ENABLED" : "DISABLED");
-    if (!enable) {
-        stop_all_motors();
-    }
+    k_mutex_lock(&output_lock, K_FOREVER);
+    motors_enabled = enable && driver_ready;
+    if (!motors_enabled) halt_locked();
+    k_mutex_unlock(&output_lock);
 }
 
 void motor_get_current_cmd(int8_t *linear, int8_t *angular)

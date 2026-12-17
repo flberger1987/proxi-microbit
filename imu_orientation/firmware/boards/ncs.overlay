@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* With NCS, use Zephyr's link layer to fit both BLE roles in one slot. */
+/ { chosen { zephyr,bt-hci = &bt_hci_controller; }; };
+&bt_hci_sdc { status = "disabled"; };
+&bt_hci_controller { status = "okay"; };

@@ -1,101 +1,26 @@
-/*
- * SPDX-License-Identifier: Apache-2.0
- * BLE Central - Xbox Controller Connection
- *
- * Implements BLE Central role to scan for and connect to Xbox Wireless Controller.
- */
-
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef BLE_CENTRAL_H
 #define BLE_CENTRAL_H
 
-#include <stdbool.h>
-#include <stdint.h>
+#include "hid_parser.h"
 
-/**
- * BLE Central connection callback type
- */
-typedef void (*ble_central_connected_cb_t)(void);
-typedef void (*ble_central_disconnected_cb_t)(void);
-typedef void (*ble_central_input_cb_t)(const uint8_t *data, uint16_t len);
-
-/**
- * BLE Central callbacks
- */
 struct ble_central_callbacks {
-    ble_central_connected_cb_t connected;
-    ble_central_disconnected_cb_t disconnected;
-    ble_central_input_cb_t input_received;
+    void (*connected)(void);
+    void (*disconnected)(void);
+    void (*input_received)(const struct xbox_input *input);
 };
 
-/**
- * Initialize BLE Central mode
- * Note: This will modify BLE to support both peripheral and central roles
- *
- * @param callbacks Callback functions for events
- * @return 0 on success, negative errno on failure
- */
 int ble_central_init(const struct ble_central_callbacks *callbacks);
-
-/**
- * Start scanning for Xbox Controller
- * Scans for devices with name "Xbox Wireless Controller"
- *
- * @return 0 on success, negative errno on failure
- */
-int ble_central_start_scan(void);
-
-/**
- * Stop scanning
- *
- * @return 0 on success, negative errno on failure
- */
-int ble_central_stop_scan(void);
-
-/**
- * Disconnect from controller
- *
- * @return 0 on success, negative errno on failure
- */
+int ble_central_status(char *buf, size_t size);
+bool ble_waiting_input(void);
+bool ble_stationary_tools_allowed(void);
+void ble_prioritize_keyboard(void);
+int ble_central_start_scan(void);   /* Physical button opens pairing for 30 s. */
+int ble_central_stop_scan(void);    /* Also cancels a connection in progress. */
 int ble_central_disconnect(void);
-
-/**
- * Check if currently scanning
- *
- * @return true if scanning is active
- */
-bool ble_central_is_scanning(void);
-
-/**
- * Check if connected to controller
- *
- * @return true if controller is connected
- */
+int ble_central_forget_gamepads(void);
 bool ble_central_is_connected(void);
-
-/**
- * Start the BLE central thread
- */
-void ble_central_start_thread(void);
-
-/**
- * Start auto-reconnect to bonded controller (if any)
- * Called at startup after BLE is initialized
- *
- * @return 0 if reconnect started, -ENOENT if no bonded controller
- */
 int ble_central_start_reconnect(void);
-
-/**
- * Check if a controller is bonded
- *
- * @return true if we have a bonded controller
- */
 bool ble_central_has_bonded_controller(void);
 
-/**
- * Clear bonded controller
- * Call this to forget the paired controller
- */
-void ble_central_clear_bonds(void);
-
-#endif /* BLE_CENTRAL_H */
+#endif

@@ -4,9 +4,11 @@ Orientation Widget showing Roll and Pitch.
 Displays two horizontal bars with center null line.
 """
 
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtCore import Qt, QRectF
-from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QFont
+
+from ..i18n import tr
 
 
 class OrientationWidget(QWidget):
@@ -40,7 +42,6 @@ class OrientationWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         width = self.width()
-        height = self.height()
 
         # Background
         painter.fillRect(self.rect(), self.bg_color)
@@ -59,7 +60,7 @@ class OrientationWidget(QWidget):
         painter.drawText(
             QRectF(0, margin, width, title_height),
             Qt.AlignmentFlag.AlignCenter,
-            "ROLL / PITCH"
+            tr(self, "ROLL / PITCH")
         )
 
         # Draw bars
@@ -76,7 +77,7 @@ class OrientationWidget(QWidget):
             painter.drawText(
                 QRectF(margin, y, label_width, bar_height),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                label
+                tr(self, label)
             )
 
             # Bar background

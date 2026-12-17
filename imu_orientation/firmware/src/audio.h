@@ -16,6 +16,8 @@
  * @return 0 on success, negative errno on failure
  */
 int audio_init(void);
+struct bt_conn;
+bool audio_command(struct bt_conn *conn, const char *cmd);
 
 /**
  * Start the audio thread
@@ -30,14 +32,6 @@ void audio_start_thread(void);
  * @param event Sound event to play
  */
 void audio_play(enum sound_event event);
-
-/**
- * Play a tone at specified frequency for duration
- *
- * @param frequency_hz Frequency in Hz (0 = silence)
- * @param duration_ms Duration in milliseconds
- */
-void audio_tone(uint32_t frequency_hz, uint32_t duration_ms);
 
 /**
  * Stop any currently playing sound
@@ -65,19 +59,5 @@ void audio_set_muted(bool muted);
  * @return true if muted
  */
 bool audio_is_muted(void);
-
-/* Musical note frequencies (Hz) */
-#define NOTE_C4  262
-#define NOTE_D4  294
-#define NOTE_E4  330
-#define NOTE_F4  349
-#define NOTE_G4  392
-#define NOTE_A4  440
-#define NOTE_B4  494
-#define NOTE_C5  523
-#define NOTE_D5  587
-#define NOTE_E5  659
-#define NOTE_F5  698
-#define NOTE_G5  784
 
 #endif /* AUDIO_H */

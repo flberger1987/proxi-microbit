@@ -6,7 +6,6 @@
 #include "mahony_filter.h"
 #include <math.h>
 #include <string.h>
-#include <zephyr/sys/printk.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846f

@@ -7,6 +7,11 @@ __pycache__/
 .cache/
 .grepai/
 .claude/
+.ruff_cache/
+.pytest_cache/
+.coverage
+*.profraw
+*.profdata
 
 # IDE
 .vscode/
@@ -34,3 +39,13 @@ __pycache__/
 # Temporary files
 *.tmp
 *.bak
+
+# Local development environment
+.venv/
+imu_orientation/firmware/.build_number
+
+# Local sessions and device-specific data
+/messungen/
+*_telemetrie.csv
+*_analysis.png
+imu_data_*.csv

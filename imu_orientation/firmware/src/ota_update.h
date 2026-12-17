@@ -28,6 +28,7 @@
 #define OTA_CMD_QUERY       0x03        /* Query status for resume */
 #define OTA_CMD_ABORT       0x04        /* Abort current OTA */
 #define OTA_CMD_VALIDATE    0x05        /* Trigger final validation */
+#define OTA_CMD_RESUME      0x08        /* Same manifest as INIT. Continue from device checkpoint. */
 #define OTA_CMD_BACKUP_REQ  0x06        /* Request firmware backup */
 #define OTA_CMD_BACKUP_ACK  0x07        /* Acknowledge backup block received */
 

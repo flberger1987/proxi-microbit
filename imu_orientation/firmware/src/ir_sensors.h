@@ -28,6 +28,19 @@ struct ir_calibration {
  * @return 0 on success, negative error code on failure
  */
 int ir_sensors_init(void);
+bool ir_sensors_fresh(void);
+struct nav_input;
+void ir_navigation_sample(struct nav_input *out);
+
+/* Little-endian diagnostic response to IRADC. Fits even the default ATT MTU. */
+struct __attribute__((packed)) ir_adc_packet {
+    uint8_t magic, valid;  /* 0xAD, bits 0/1 indicate usable left/right samples */
+    uint32_t timestamp;
+    uint8_t range[2];
+    uint16_t before[2], on[2], after[2];
+};
+_Static_assert(sizeof(struct ir_adc_packet) == 20, "IRADC packet size");
+void ir_sensors_get_adc(struct ir_adc_packet *packet);
 
 /**
  * Start the IR sensor thread

@@ -19,10 +19,6 @@
 #   ./build_flash.sh bootloader   # Build bootloader only
 #   ./build_flash.sh clean        # Clean build directory
 #
-# Legacy (MCUboot):
-#   ./build_flash.sh mcuboot      # Build with MCUboot (sysbuild)
-#   ./build_flash.sh flash-mcuboot # Flash MCUboot + signed app
-
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -159,23 +155,22 @@ build_for_slot() {
         print_info "Using default Slot A (code at 0x02000)"
     fi
 
-    # Clean build to ensure correct linking
-    rm -rf "$ZEPHYR_WORKSPACE/build"
-
-    west build -b bbc_microbit_v2 -d "$ZEPHYR_WORKSPACE/build" "$SCRIPT_DIR" --pristine always \
+    # Keep OTA artifacts separate from the direct USB image for Slot A.
+    local slot_build="$BUILD_DIR/west-$target_slot"
+    west build -b bbc_microbit_v2 -d "$slot_build" "$SCRIPT_DIR" --pristine always \
         -- -DBUILD_NUMBER=$build_num $extra_overlay
 
     # Copy output to local build directory
-    mkdir -p "$BUILD_DIR/app"
-    cp "$ZEPHYR_WORKSPACE/build/zephyr/zephyr.hex" "$BUILD_DIR/app/" 2>/dev/null || true
-    cp "$ZEPHYR_WORKSPACE/build/zephyr/zephyr.bin" "$BUILD_DIR/app/" 2>/dev/null || true
+    mkdir -p "$BUILD_DIR/ota-$target_slot"
+    cp "$slot_build/zephyr/zephyr.hex" "$BUILD_DIR/ota-$target_slot/"
+    cp "$slot_build/zephyr/zephyr.bin" "$BUILD_DIR/ota-$target_slot/"
 
-    if [ -f "$BUILD_DIR/app/zephyr.bin" ]; then
-        local size=$(stat -f%z "$BUILD_DIR/app/zephyr.bin" 2>/dev/null || stat -c%s "$BUILD_DIR/app/zephyr.bin" 2>/dev/null)
+    if [ -f "$BUILD_DIR/ota-$target_slot/zephyr.bin" ]; then
+        local size=$(stat -f%z "$BUILD_DIR/ota-$target_slot/zephyr.bin" 2>/dev/null || stat -c%s "$BUILD_DIR/ota-$target_slot/zephyr.bin" 2>/dev/null)
         print_info "Build successful!"
         print_info "  Version: 1.0.0-ble.$build_num"
         print_info "  Target:  Slot $target_slot"
-        print_info "  Binary:  $BUILD_DIR/app/zephyr.bin ($size bytes)"
+        print_info "  Binary:  $BUILD_DIR/ota-$target_slot/zephyr.bin ($size bytes)"
     else
         print_error "Build failed - output not found"
         exit 1
@@ -199,13 +194,13 @@ build_app() {
 
     # Build application (standalone, no sysbuild)
     # Default: Slot A for direct flash
-    west build -b bbc_microbit_v2 -d "$ZEPHYR_WORKSPACE/build" "$SCRIPT_DIR" --pristine auto \
+    west build -b bbc_microbit_v2 -d "$BUILD_DIR/west-A" "$SCRIPT_DIR" --pristine auto \
         -- -DBUILD_NUMBER=$build_num
 
     # Copy output to local build directory
     mkdir -p "$BUILD_DIR/app"
-    cp "$ZEPHYR_WORKSPACE/build/zephyr/zephyr.hex" "$BUILD_DIR/app/" 2>/dev/null || true
-    cp "$ZEPHYR_WORKSPACE/build/zephyr/zephyr.bin" "$BUILD_DIR/app/" 2>/dev/null || true
+    cp "$BUILD_DIR/west-A/zephyr/zephyr.hex" "$BUILD_DIR/app/"
+    cp "$BUILD_DIR/west-A/zephyr/zephyr.bin" "$BUILD_DIR/app/"
 
     if [ -f "$BUILD_DIR/app/zephyr.bin" ]; then
         local size=$(stat -f%z "$BUILD_DIR/app/zephyr.bin" 2>/dev/null || stat -c%s "$BUILD_DIR/app/zephyr.bin" 2>/dev/null)
@@ -366,14 +361,14 @@ ota_update() {
     # Always rebuild for the correct target slot
     build_for_slot "$target_slot"
 
-    local size=$(stat -f%z "$BUILD_DIR/app/zephyr.bin" 2>/dev/null || stat -c%s "$BUILD_DIR/app/zephyr.bin" 2>/dev/null)
+    local size=$(stat -f%z "$BUILD_DIR/ota-$target_slot/zephyr.bin" 2>/dev/null || stat -c%s "$BUILD_DIR/ota-$target_slot/zephyr.bin" 2>/dev/null)
     local build_num=$(get_build_number)
     print_info ""
-    print_info "Uploading: $BUILD_DIR/app/zephyr.bin ($size bytes)"
+    print_info "Uploading: $BUILD_DIR/ota-$target_slot/zephyr.bin ($size bytes)"
     echo ""
 
     # Run OTA upload tool
-    python3 "$OTA_TOOL" "$BUILD_DIR/app/zephyr.bin" $extra_args
+    python3 "$OTA_TOOL" "$BUILD_DIR/ota-$target_slot/zephyr.bin" $extra_args
 }
 
 ota_backup() {
@@ -393,51 +388,12 @@ ota_status() {
 }
 
 # =============================================================================
-# Legacy MCUboot Functions
-# =============================================================================
-
-build_mcuboot() {
-    print_info "Building firmware with MCUboot (sysbuild)..."
-    print_warn "This is legacy mode - consider using BLE OTA system instead"
-
-    if [ -f "$ZEPHYR_WORKSPACE/.venv/bin/activate" ]; then
-        source "$ZEPHYR_WORKSPACE/.venv/bin/activate"
-    fi
-
-    source "$ZEPHYR_BASE/zephyr-env.sh"
-
-    west build -b bbc_microbit_v2 -d "$BUILD_DIR/mcuboot_build" --sysbuild "$SCRIPT_DIR" --pristine auto
-
-    print_info "MCUboot build complete"
-}
-
-flash_mcuboot() {
-    print_info "Flashing MCUboot + signed app (legacy mode)..."
-
-    local mcuboot_hex="$BUILD_DIR/mcuboot_build/mcuboot/zephyr/zephyr.hex"
-    local app_hex="$BUILD_DIR/mcuboot_build/firmware/zephyr/zephyr.signed.hex"
-
-    if [ ! -f "$mcuboot_hex" ] || [ ! -f "$app_hex" ]; then
-        print_error "MCUboot build not found. Run: $0 mcuboot"
-        exit 1
-    fi
-
-    pyocd erase -t nrf52833 --chip
-    pyocd flash -t nrf52833 -f 1000000 "$mcuboot_hex"
-    pyocd flash -t nrf52833 -f 1000000 "$app_hex"
-    pyocd reset -t nrf52833
-
-    print_info "MCUboot flash complete"
-}
-
-# =============================================================================
 # Utility Functions
 # =============================================================================
 
 clean_build() {
     print_info "Cleaning build directories..."
     rm -rf "$BUILD_DIR"
-    rm -rf "$ZEPHYR_WORKSPACE/build"
     print_info "Clean complete"
 }
 
@@ -464,10 +420,6 @@ show_usage() {
     echo "  backup        Download current firmware from device"
     echo "  status        Query OTA/device status"
     echo ""
-    echo "Legacy Commands (MCUboot):"
-    echo "  mcuboot       Build with MCUboot (sysbuild)"
-    echo "  flash-mcuboot Flash MCUboot + signed app"
-    echo ""
     echo "Typical Workflow:"
     echo "  1. First time:     $0 flash     (USB cable required)"
     echo "  2. Build changes:  $0           (build only)"
@@ -486,7 +438,10 @@ show_usage() {
 # Main
 # =============================================================================
 
-check_dependencies
+case "${1:-}" in
+    help|--help|-h) show_usage; exit 0 ;;
+    build|bootloader|flash|flash-app|ota|"") check_dependencies ;;
+esac
 
 case "${1:-}" in
     # Build commands
@@ -518,19 +473,6 @@ case "${1:-}" in
         ;;
     status)
         ota_status
-        ;;
-
-    # Legacy MCUboot
-    mcuboot)
-        build_mcuboot
-        ;;
-    flash-mcuboot)
-        flash_mcuboot
-        ;;
-
-    # Help
-    help|--help|-h)
-        show_usage
         ;;
 
     *)

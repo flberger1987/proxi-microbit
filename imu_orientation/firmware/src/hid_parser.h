@@ -10,25 +10,21 @@
 #define HID_PARSER_H
 
 #include "robot_state.h"
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
-/**
- * Initialize the HID parser
- *
- * @return 0 on success, negative errno on failure
- */
-int hid_parser_init(void);
+/* Stable values also used in the controller registry in settings. */
+enum controller_type {
+    CONTROLLER_UNKNOWN = 0,
+    CONTROLLER_XBOX = 1,
+    CONTROLLER_DUALSENSE = 2,
+};
 
-/**
- * Parse raw HID report from Xbox Controller
- *
- * @param data Raw HID report data
- * @param len Length of data
- * @param input Output structure for parsed input
- * @return 0 on success, negative errno on failure
- */
-int hid_parse_xbox_report(const uint8_t *data, uint16_t len, struct xbox_input *input);
+enum controller_type hid_controller_name(const uint8_t *name, size_t len, bool shortened);
+bool hid_report_reference_matches(enum controller_type type, const uint8_t *ref, size_t len);
+int hid_parse_report(enum controller_type type, const uint8_t *data,
+                     uint16_t len, struct xbox_input *input);
 
 /**
  * Convert Xbox input to motor command

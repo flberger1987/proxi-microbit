@@ -4,9 +4,15 @@ Thread Stats Widget showing CPU and stack usage per thread.
 Displays a table with thread statistics.
 """
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont, QBrush
+from PyQt6.QtGui import QBrush, QColor, QFont
+from PyQt6.QtWidgets import (
+    QHeaderView,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 class ThreadStatsWidget(QWidget):
@@ -97,6 +103,11 @@ class ThreadStatsWidget(QWidget):
 
         layout.addWidget(self.table)
 
+    def reset(self):
+        for name in self.stats:
+            self.stats[name] = {'cpu': 0.0, 'stack': 0}
+        self._refresh_display()
+
     def update_thread_stats(self, thread_name: str, cpu_percent: float, stack_used: int):
         """Update stats for a single thread."""
         if thread_name not in self.stats:
@@ -109,18 +120,13 @@ class ThreadStatsWidget(QWidget):
 
     def _refresh_display(self):
         """Refresh the table sorted by CPU usage (descending)."""
-        # Calculate idle as 100% - sum of other threads
-        total_cpu = sum(s['cpu'] for name, s in self.stats.items() if name != 'idle')
-        idle_cpu = max(0.0, 100.0 - total_cpu)
-        self.stats['idle']['cpu'] = idle_cpu
-
+        # Missing threads cannot be counted as idle time. Use only reported data.
         # Sort threads by CPU usage (highest first), but keep idle at bottom
         non_idle = [(n, s) for n, s in self.stats.items() if n != 'idle']
         sorted_threads = sorted(non_idle, key=lambda x: x[1]['cpu'], reverse=True)
         # Add idle at the end
         sorted_threads.append(('idle', self.stats['idle']))
 
-        font = QFont("Monospace", 9)
         for row, (thread_name, stats) in enumerate(sorted_threads):
             cpu_percent = stats['cpu']
             stack_used = stats['stack']

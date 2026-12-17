@@ -2,12 +2,17 @@
 PID Tuning Panel Widget - Live tuning of heading controller parameters.
 """
 
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QDoubleSpinBox,
-    QPushButton, QGridLayout
-)
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import (
+    QDoubleSpinBox,
+    QGridLayout,
+    QHBoxLayout,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..i18n import Button, Label, tooltip
 
 
 class PIDTuningWidget(QWidget):
@@ -40,7 +45,7 @@ class PIDTuningWidget(QWidget):
         layout.setSpacing(8)
 
         # Title
-        title = QLabel("Heading Controller")
+        title = Label("Heading Controller")
         title.setFont(QFont("Monospace", 10, QFont.Weight.Bold))
         title.setStyleSheet("color: #00ff41;")
         layout.addWidget(title)
@@ -64,69 +69,69 @@ class PIDTuningWidget(QWidget):
         """
 
         # KP
-        params_layout.addWidget(QLabel("KP:"), 0, 0)
+        params_layout.addWidget(Label("KP:"), 0, 0)
         self.kp_spin = QDoubleSpinBox()
         self.kp_spin.setRange(0.0, 5.0)
         self.kp_spin.setSingleStep(0.1)
         self.kp_spin.setDecimals(2)
         self.kp_spin.setValue(self.DEFAULTS['kp'])
         self.kp_spin.setStyleSheet(spinbox_style)
-        self.kp_spin.setToolTip("Proportional gain (0.1-2.0 typical)")
+        tooltip(self.kp_spin, "Proportional gain (0.1-2.0 typical)")
         params_layout.addWidget(self.kp_spin, 0, 1)
 
         # KI
-        params_layout.addWidget(QLabel("KI:"), 1, 0)
+        params_layout.addWidget(Label("KI:"), 1, 0)
         self.ki_spin = QDoubleSpinBox()
         self.ki_spin.setRange(0.0, 1.0)
         self.ki_spin.setSingleStep(0.01)
         self.ki_spin.setDecimals(3)
         self.ki_spin.setValue(self.DEFAULTS['ki'])
         self.ki_spin.setStyleSheet(spinbox_style)
-        self.ki_spin.setToolTip("Integral gain (0.01-0.1 typical)")
+        tooltip(self.ki_spin, "Integral gain (0.01-0.1 typical)")
         params_layout.addWidget(self.ki_spin, 1, 1)
 
         # KD
-        params_layout.addWidget(QLabel("KD:"), 2, 0)
+        params_layout.addWidget(Label("KD:"), 2, 0)
         self.kd_spin = QDoubleSpinBox()
         self.kd_spin.setRange(0.0, 2.0)
         self.kd_spin.setSingleStep(0.05)
         self.kd_spin.setDecimals(2)
         self.kd_spin.setValue(self.DEFAULTS['kd'])
         self.kd_spin.setStyleSheet(spinbox_style)
-        self.kd_spin.setToolTip("Derivative gain (0.05-0.5 typical)")
+        tooltip(self.kd_spin, "Derivative gain (0.05-0.5 typical)")
         params_layout.addWidget(self.kd_spin, 2, 1)
 
         # I_MAX (integral windup limit)
-        params_layout.addWidget(QLabel("I_MAX:"), 3, 0)
+        params_layout.addWidget(Label("I_MAX:"), 3, 0)
         self.i_max_spin = QDoubleSpinBox()
         self.i_max_spin.setRange(0.0, 20.0)
         self.i_max_spin.setSingleStep(0.5)
         self.i_max_spin.setDecimals(1)
         self.i_max_spin.setValue(self.DEFAULTS['i_max'])
         self.i_max_spin.setStyleSheet(spinbox_style)
-        self.i_max_spin.setToolTip("Integral windup limit (°/s contribution)")
+        tooltip(self.i_max_spin, "Integral windup limit (°/s contribution)")
         params_layout.addWidget(self.i_max_spin, 3, 1)
 
         # D_MAX (derivative term limit)
-        params_layout.addWidget(QLabel("D_MAX:"), 4, 0)
+        params_layout.addWidget(Label("D_MAX:"), 4, 0)
         self.d_max_spin = QDoubleSpinBox()
         self.d_max_spin.setRange(0.0, 20.0)
         self.d_max_spin.setSingleStep(0.5)
         self.d_max_spin.setDecimals(1)
         self.d_max_spin.setValue(self.DEFAULTS['d_max'])
         self.d_max_spin.setStyleSheet(spinbox_style)
-        self.d_max_spin.setToolTip("Derivative term limit (°/s contribution)")
+        tooltip(self.d_max_spin, "Derivative term limit (°/s contribution)")
         params_layout.addWidget(self.d_max_spin, 4, 1)
 
         # YAW_MAX (maximum yaw rate)
-        params_layout.addWidget(QLabel("YAW_MAX:"), 5, 0)
+        params_layout.addWidget(Label("YAW_MAX:"), 5, 0)
         self.yaw_max_spin = QDoubleSpinBox()
-        self.yaw_max_spin.setRange(1.0, 40.0)
+        self.yaw_max_spin.setRange(2.0, 40.0)
         self.yaw_max_spin.setSingleStep(1.0)
         self.yaw_max_spin.setDecimals(1)
         self.yaw_max_spin.setValue(self.DEFAULTS['yaw_max'])
         self.yaw_max_spin.setStyleSheet(spinbox_style)
-        self.yaw_max_spin.setToolTip("Maximum yaw rate command (°/s)")
+        tooltip(self.yaw_max_spin, "Maximum yaw rate command (°/s)")
         params_layout.addWidget(self.yaw_max_spin, 5, 1)
 
         layout.addLayout(params_layout)
@@ -136,7 +141,7 @@ class PIDTuningWidget(QWidget):
         btn_layout.setSpacing(5)
 
         # Send button
-        self.send_btn = QPushButton("▶ Send")
+        self.send_btn = Button("▶ Send")
         self.send_btn.setStyleSheet("""
             QPushButton {
                 background-color: #1a3d1a;
@@ -162,7 +167,7 @@ class PIDTuningWidget(QWidget):
         btn_layout.addWidget(self.send_btn)
 
         # Refresh button (read from robot)
-        self.refresh_btn = QPushButton("⟳ Read")
+        self.refresh_btn = Button("⟳ Read")
         self.refresh_btn.setStyleSheet("""
             QPushButton {
                 background-color: #1a2d3d;
@@ -190,7 +195,7 @@ class PIDTuningWidget(QWidget):
         layout.addLayout(btn_layout)
 
         # Reset button (smaller, secondary)
-        reset_btn = QPushButton("↺ Reset to Defaults")
+        reset_btn = Button("↺ Reset to Defaults")
         reset_btn.setStyleSheet("""
             QPushButton {
                 background-color: #3c3c3c;
@@ -208,7 +213,7 @@ class PIDTuningWidget(QWidget):
         layout.addWidget(reset_btn)
 
         # Status label (shows last sync time)
-        self.status_label = QLabel("Not synced")
+        self.status_label = Label("Not synced")
         self.status_label.setFont(QFont("Monospace", 8))
         self.status_label.setStyleSheet("color: #888888;")
         self.status_label.setWordWrap(True)
