@@ -3,17 +3,18 @@
 """Proxi P12. Sprungantwort und synchrone IR-Messung am weißen Karton bei 25 cm."""
 import argparse
 import asyncio
-from collections import defaultdict
-from contextlib import asynccontextmanager
 import csv
-from datetime import datetime
 import json
 import math
-from pathlib import Path
 import struct
 import time
+from collections import defaultdict
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
 
 import numpy as np
+from display_text import Message, render
 from ir_compare import FULL_SCALE, RX, TX
 
 ROOT = Path(__file__).resolve().parents[1] / "messungen" / "ir"
@@ -73,7 +74,7 @@ class Probe:
                     if magic != 0xd5 or seq != self.seq:
                         continue
                     if error:
-                        raise RuntimeError(f"Firmwarefehler {error} bei Kanal {side}, Messcode {code}.")
+                        raise RuntimeError(Message("Firmwarefehler {} bei Kanal {}, Messcode {}.", error, side, code))
                     body = packet[HEADER.size:]
                     if ((channel, level, mode, start) != (ch, gain, code, len(values))
                             or not body or len(body) % 2):
@@ -110,7 +111,7 @@ async def choose_gain(probe, side):
         values = await probe.trace(side, gain, 0)
         if max(values) < 3800 and not clipped(values):
             return gain
-    raise RuntimeError(f"Kein nutzbarer ADC-Bereich für {side}. Licht und Aufbau prüfen.")
+    raise RuntimeError(Message("Kein nutzbarer ADC-Bereich für {}. Licht und Aufbau prüfen.", side))
 
 
 async def record_block(probe, folder, light, scene, gains, repeats, progress=None, on_step=None):
@@ -181,7 +182,7 @@ def read_data(folder, light, repeats):
                         side not in SIDES or code not in PLAN or not 0 <= rep < repeats or
                         not 0 <= level < len(FULL_SCALE) or len(r["adc"]) != length(code)
                         or gains.setdefault(side, level) != level):
-                    raise ValueError(f"Widersprüchliche Daten bei {key}.")
+                    raise ValueError(Message("Widersprüchliche Daten bei {}.", key))
                 seen.add(key)
                 if not clipped(r["adc"]):
                     data[scene, side, code].append(np.array(r["adc"]) * FULL_SCALE[level] / 4096)
@@ -289,7 +290,7 @@ def analyze(folder):
         return
     steps, freqs, plots = [], [], {}
     report = ["SIMULATION · keine Hardwaremessung" if meta["demo"] else "Proxi · IR-Messung an P12",
-              f"Ziel 25 cm, {repeats} Wiederholungen je Seite und Lichtstufe."]
+              Message("Ziel 25 cm, {} Wiederholungen je Seite und Lichtstufe.", repeats)]
     for light in lights:
         data, gains = read_data(folder, light, repeats)
         for side in SIDES:
@@ -304,10 +305,10 @@ def analyze(folder):
                     plots[light, side] = wave
                     text = step["status"]
                     if text == "OK":
-                        text = f"Anstieg {step['anstieg_us']} µs, Abfall {step['abfall_us']} µs"
-                    report.append(f"{'Gedämpft' if light == LIGHTS[0] else 'Hell'} · {side} · {text}")
+                        text = Message("Anstieg {} µs, Abfall {} µs", step['anstieg_us'], step['abfall_us'])
+                    report.append(Message("{} · {} · {}", 'Gedämpft' if light == LIGHTS[0] else 'Hell', side, text))
                 elif ref["hub_mv"] and step["hub_mv"] and abs(step["hub_mv"]/ref["hub_mv"]-1) > .1:
-                    report.append(f"  {side} · Hub bei 10 und 40 µs Erfassungszeit weicht um über 10 % ab.")
+                    report.append(Message("  {} · Hub bei 10 und 40 µs Erfassungszeit weicht um über 10 % ab.", side))
             for half in HALVES:
                 row = frequency_metrics(data[TARGET, side, half], data[EMPTY, side, half],
                                         half, ref, fs/4096, minimum)
@@ -315,8 +316,7 @@ def analyze(folder):
     choice = recommend(freqs, lights)
     if choice:
         half, score = choice
-        report.append(f"Gemeinsamer Kandidat {hz(half):.1f} Hz · Halbperiode {half} µs · "
-                      f"schwächster Signal-Rausch-Abstand {score:.1f} dB.")
+        report.append(Message("Gemeinsamer Kandidat {} Hz · Halbperiode {} µs · schwächster Signal-Rausch-Abstand {} dB.", format(hz(half), ".1f"), half, format(score, ".1f")))
     else:
         report.append("Keine gemeinsame Frequenz erfüllt die Kriterien. Messpunkte prüfen.")
     report.append("Einschwingen im 5-%-Band am Ende des ADC-Fensters, Referenz 40 µs. "
@@ -326,59 +326,65 @@ def analyze(folder):
     text = "\n".join(report)
     (folder/"ergebnis.txt").write_text(text+"\n", encoding="utf-8")
     print(text)
-    plot(folder, lights, plots, freqs, choice, meta["demo"])
+    english = "\n".join(render(item, "en") for item in report)
+    (folder/"ergebnis.en.txt").write_text(english+"\n", encoding="utf-8")
+    for language in ("de", "en"):
+        plot(folder, lights, plots, freqs, choice, meta["demo"], language)
     return choice
 
 
-def plot(folder, lights, waves, rows, choice, demo):
-    from matplotlib.figure import Figure
+def plot(folder, lights, waves, rows, choice, demo, language="de"):
+    def caption(source):
+        return render(source, language)
+
     from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
     from matplotlib.ticker import FixedLocator, FuncFormatter, NullFormatter
     fig = Figure(figsize=(11, 7.3))
     FigureCanvasAgg(fig)
     grid = fig.subplots(2, 2, sharex="row", sharey="row")
     fig.subplots_adjust(left=.085, right=.97, top=.79, bottom=.16, hspace=.36, wspace=.10)
-    fig.text(.085, .925, "Sprungantwort und Modulationsfrequenz", fontsize=20, weight="bold", color="#163246")
+    fig.text(.085, .925, caption("Sprungantwort und Modulationsfrequenz"), fontsize=20, weight="bold", color="#163246")
     label = "SIMULATION  /  keine Messdaten" if demo else "Proxi  /  P12  /  25 cm"
-    result = f"Kandidat {hz(choice[0]):.1f} Hz" if choice else "Keine gemeinsame Empfehlung"
-    fig.text(.085, .873, f"{label}     ·     {result}", fontsize=12, color="#475769")
+    result = Message("Kandidat {} Hz", format(hz(choice[0]), ".1f")) if choice else "Keine gemeinsame Empfehlung"
+    fig.text(.085, .873, f"{caption(label)}     ·     {caption(result)}", fontsize=12, color="#475769")
     for j, side in enumerate(SIDES):
         top, bottom = grid[:, j]
-        top.set_title(("Links", "Rechts")[j], loc="left", fontweight="bold")
+        top.set_title(caption(("Links", "Rechts")[j]), loc="left", fontweight="bold")
         top.axvspan(0, 2, color="#e2ecec")
         for light, color, name in zip(lights, ("#00796c", "#b95617"), ("Gedämpft", "Hell")):
             wave = waves[light, side]
             if wave:
                 t, net = wave
                 x = np.concatenate([t-2000, t, t+2000])/1000
-                top.plot(x, net.ravel(), lw=1.6, color=color, label=name)
+                top.plot(x, net.ravel(), lw=1.6, color=color, label=caption(name))
             group = [r for r in rows if r["licht"] == light and r["seite"] == side]
             bottom.plot([p["hz"] for p in group], [p["snr_db"] for p in group],
-                        color=color, lw=1.3, label=name)
+                        color=color, lw=1.3, label=caption(name))
             for p in group:
                 if p["snr_db"] is not None:
                     bottom.plot(p["hz"], p["snr_db"], "o" if p["status"] == "OK" else "x",
                                 color=color, ms=6)
         top.set_xlim(-.6, 4)
-        top.set_xlabel("Zeit ab Einschalten (ms)")
-        top.text(1, .07, "P12 an", transform=top.get_xaxis_transform(), ha="center", color="#385560")
+        top.set_xlabel(caption("Zeit ab Einschalten (ms)"))
+        top.text(1, .07, caption("P12 an"), transform=top.get_xaxis_transform(), ha="center", color="#385560")
         bottom.set_xscale("log")
         bottom.xaxis.set_minor_formatter(NullFormatter())
         bottom.xaxis.set_major_locator(FixedLocator([250, 500, 1000, 2000, 3000, 5000]))
         bottom.xaxis.set_major_formatter(FuncFormatter(lambda v, _: str(int(v))))
-        bottom.set_xlabel("Frequenz (Hz)")
+        bottom.set_xlabel(caption("Frequenz (Hz)"))
         bottom.axhline(12, color="#8f9ea9", lw=1, ls=":")
         if choice:
             bottom.axvline(hz(choice[0]), color="#2a3d50", alpha=.8, lw=1.2, ls="--")
         for ax in (top, bottom):
             ax.grid(axis="y", alpha=.18)
             ax.spines[["top", "right"]].set_visible(False)
-    grid[0, 0].set_ylabel("Netto-Reflexion (mV)")
-    grid[1, 0].set_ylabel("Signal-Rausch-Abstand (dB)")
+    grid[0, 0].set_ylabel(caption("Netto-Reflexion (mV)"))
+    grid[1, 0].set_ylabel(caption("Signal-Rausch-Abstand (dB)"))
     grid[1, 1].legend(loc="lower right", frameon=False, ncol=2, fontsize=9)
-    fig.text(.085, .052, "Kreis = zulässig    /    Kreuz = ausgeschlossen    /    Punktlinie = 12 dB    /    Strichlinie = gemeinsame Auswahl",
+    fig.text(.085, .052, caption("Kreis = zulässig    /    Kreuz = ausgeschlossen    /    Punktlinie = 12 dB    /    Strichlinie = gemeinsame Auswahl"),
              fontsize=10, color="#475769")
-    fig.savefig(folder/"p12.png", dpi=150)
+    fig.savefig(folder / ("p12.en.png" if language == "en" else "p12.png"), dpi=150)
     fig.clear()
 
 

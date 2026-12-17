@@ -4,9 +4,11 @@ Yaw Rate Widget showing rotation speed.
 Displays a horizontal gauge with center null line.
 """
 
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtCore import Qt, QRectF
-from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QFont
+
+from ..i18n import tr
 
 
 class YawRateWidget(QWidget):
@@ -39,7 +41,6 @@ class YawRateWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         width = self.width()
-        height = self.height()
 
         # Background
         painter.fillRect(self.rect(), self.bg_color)
@@ -57,7 +58,7 @@ class YawRateWidget(QWidget):
         painter.drawText(
             QRectF(0, margin, width, title_height),
             Qt.AlignmentFlag.AlignCenter,
-            "YAW RATE"
+            tr(self, "YAW RATE")
         )
 
         gauge_y = margin + title_height + 5

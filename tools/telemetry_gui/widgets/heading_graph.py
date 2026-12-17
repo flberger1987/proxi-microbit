@@ -4,12 +4,14 @@ Heading Graph Widget using pyqtgraph.
 Shows heading history over time with optional target heading line.
 """
 
-import numpy as np
 from typing import Optional
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout
-from PyQt6.QtGui import QColor
+import numpy as np
 import pyqtgraph as pg
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import QVBoxLayout, QWidget
+
+from ..i18n import Plot
 
 
 class HeadingGraphWidget(QWidget):
@@ -34,7 +36,7 @@ class HeadingGraphWidget(QWidget):
         pg.setConfigOptions(antialias=True)
 
         # Create plot widget with dark background
-        self.plot_widget = pg.PlotWidget()
+        self.plot_widget = Plot()
         self.plot_widget.setBackground(QColor(13, 13, 13))  # #0d0d0d
         self.plot_widget.setTitle("Heading", color='#aaaaaa', size='10pt')
 

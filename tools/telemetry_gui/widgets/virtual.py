@@ -3,10 +3,13 @@
 import math
 from collections import deque
 
+from display_text import Message
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QWidget
 from virtual_proxi import FAULTS, SCENES, Robot
+
+from ..i18n import Button, Combo, Label, refresh, tooltip, tr
 
 
 class VirtualPanel(QWidget):
@@ -37,22 +40,24 @@ class VirtualPanel(QWidget):
         row.setSpacing(6)
 
         def select(options, index=0):
-            widget = QComboBox()
+            widget = Combo()
             widget.addItems(options)
             widget.setCurrentIndex(index)
             row.addWidget(widget)
             return widget
 
         def button(text, callback, key=""):
-            b = QPushButton(text)
+            b = Button(text)
             b.setObjectName(key)
             b.clicked.connect(callback)
             row.addWidget(b)
             return b
 
         self.scene = select(SCENES, 2)
-        self.scene.setToolTip("Die Auswahl setzt nur den virtuellen Roboter zurück.")
+        self.scene.setMinimumWidth(144)
+        tooltip(self.scene, "Die Auswahl setzt nur den virtuellen Roboter zurück.")
         self.fault = select((*FAULTS, "Controller getrennt", "Telemetrie getrennt"))
+        self.fault.setMinimumWidth(192)
         self.go = button("Erkunden", lambda: self.start(False), "go")
         self.scan = button("Rundscan", lambda: self.start(True))
         self.stop = button("Stopp", self.halt, "halt")
@@ -63,7 +68,7 @@ class VirtualPanel(QWidget):
         self.speed = select(["1×", "2×", "4×", "8×"], 2)
         self.reset_button = button("Neu", self.reset)
         row.addStretch()
-        self.clock = QLabel("0,0 s")
+        self.clock = Label("0,0 s")
         row.addWidget(self.clock)
         self.fault.currentIndexChanged.connect(self.inject)
         self.scene.currentIndexChanged.connect(self.reset)
@@ -71,6 +76,7 @@ class VirtualPanel(QWidget):
         window.tab_widget.setCurrentWidget(window.radar)
         window.logger.virtual = True
         self.reset()
+        refresh(self)
 
     def reset(self):
         self.close_robot()
@@ -116,7 +122,9 @@ class VirtualPanel(QWidget):
             self.rx.reset_stream()
             self.rx.connection_changed.emit(online, "Virtueller Proxi")
             self.window.conn_label.setText(
-                "Simulation · ohne Funk" if online else "Simulation · Telemetrie getrennt"
+                "Simulation · ohne Funk"
+                if online
+                else "Simulation · Telemetrie getrennt"
             )
             if online:
                 self.bot.nus("RADAR?")
@@ -159,9 +167,15 @@ class VirtualPanel(QWidget):
         self.field.track(s)
         self.clock.setText(f"{self.elapsed / 1000:.1f} s")
         self.window.statusbar.showMessage(
-            f"Modell · Position {s['x'] / 10:.1f} / {s['y'] / 10:.1f} cm    ·    "
-            f"Winkel {s['angle']:+.1f}°    ·    PWM Gehen {s['walk']} %   Drehen {s['turn']} %"
-            f"    ·    Kontakte {s['collisions']}"
+            Message(
+                "Modell · Position {} / {} cm    ·    Winkel {}°    ·    PWM Gehen {} %   Drehen {} %    ·    Kontakte {}",
+                format(s["x"] / 10, ".1f"),
+                format(s["y"] / 10, ".1f"),
+                format(s["angle"], "+.1f"),
+                s["walk"],
+                s["turn"],
+                s["collisions"],
+            )
         )
 
 
@@ -193,7 +207,9 @@ class TestField(QWidget):
         cx = (w - side) / 2
         scale = min((w - side - 56) / 1200, (h - 70) / 1200)
         # Keep the start and the robot on screen while walking.
-        scale = min(scale, (h - 75) / (abs(s["x"]) + 480), (w - side - 56) / (abs(s["y"]) + 480))
+        scale = min(
+            scale, (h - 75) / (abs(s["x"]) + 480), (w - side - 56) / (abs(s["y"]) + 480)
+        )
         if self.map["wall"]:
             scale = min(scale, (h - 75) / float(self.map["wall"] + 380))
         cy = h / 2 + max(
@@ -201,7 +217,9 @@ class TestField(QWidget):
         )
         if self.map["wall"]:
             cy = max(cy, self.map["wall"] * scale + 50)
-        cx -= max(-cx + 220 * scale + 24, min(cx - 220 * scale - 24, -s["y"] * scale / 2))
+        cx -= max(
+            -cx + 220 * scale + 24, min(cx - 220 * scale - 24, -s["y"] * scale / 2)
+        )
 
         def xy(x, y):
             return QPointF(cx - y * scale, cy - x * scale)
@@ -212,7 +230,7 @@ class TestField(QWidget):
             f.setBold(bold)
             p.setFont(f)
             p.setPen(QColor(color))
-            p.drawText(int(x), int(y), t)
+            p.drawText(int(x), int(y), tr(self, t))
 
         p.save()
         p.setClipRect(QRectF(0, 0, w - side, h))
@@ -265,7 +283,7 @@ class TestField(QWidget):
             )
         )
         p.restore()
-        label(18, 26, f"Raster {interval // 10} cm    ·    Start nach oben")
+        label(18, 26, Message("Raster {} cm    ·    Start nach oben", interval // 10))
         x = w - side
         p.fillRect(QRectF(x, 0, side, h), QColor("#142432"))
         x += 19

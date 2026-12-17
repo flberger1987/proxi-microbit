@@ -4,9 +4,15 @@ Thread Stats Widget showing CPU and stack usage per thread.
 Displays a table with thread statistics.
 """
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont, QBrush
+from PyQt6.QtGui import QBrush, QColor, QFont
+from PyQt6.QtWidgets import (
+    QHeaderView,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 class ThreadStatsWidget(QWidget):
@@ -121,7 +127,6 @@ class ThreadStatsWidget(QWidget):
         # Add idle at the end
         sorted_threads.append(('idle', self.stats['idle']))
 
-        font = QFont("Monospace", 9)
         for row, (thread_name, stats) in enumerate(sorted_threads):
             cpu_percent = stats['cpu']
             stack_used = stats['stack']

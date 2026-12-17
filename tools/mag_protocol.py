@@ -3,6 +3,8 @@
 import struct
 from enum import IntEnum
 
+from display_text import Message
+
 SAMPLE = struct.Struct("<BBI9hbbHBBBBHH")
 PARAMS = struct.Struct("<BB3h3H2HBB")
 MODEL = struct.Struct("<BB12hHHBB")
@@ -103,14 +105,23 @@ def instruction(progress, retry=0):
         note = (
             "Ruhefeld nachmessen" if retry == 1 else "Danach diese Richtung wiederholen"
         )
-        return f"{reason} · {step + 1}/17\nSticks und Trigger loslassen\n{note}"
+        return Message(
+            "{} · {}/17\nSticks und Trigger loslassen\n{}", reason, step + 1, note
+        )
     task = "Sticks und Trigger loslassen"
     if step % 2:
         direction = DIRECTIONS[(step // 2) % 4]
         control = ("Stick ↑", "Stick ↓", "RT", "LT")[(step // 2) % 4]
         band = "75–100" if step < 9 else "40–65"
-        task = f"{direction} · {control} · {band} % PWM"
-    return f"{'Lernen' if step < 9 else 'Gegenprobe'}  ·  {step + 1}/17\n{task}\nStabil halten   {count}/{WINDOW}"
+        task = Message("{} · {} · {} % PWM", direction, control, band)
+    return Message(
+        "{}  ·  {}/17\n{}\nStabil halten   {}/{}",
+        "Lernen" if step < 9 else "Gegenprobe",
+        step + 1,
+        task,
+        count,
+        WINDOW,
+    )
 
 
 def export_rows(samples, parameters):

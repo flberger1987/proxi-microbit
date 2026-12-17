@@ -6,16 +6,20 @@ Uses qasync for asyncio-Qt integration.
 
 import asyncio
 import struct
-from ir_compare import decode as decode_ir
-from mag_protocol import SIZES as MAG_SIZES, decode_mag
-from mag_spectrum import SIZES as FFT_SIZES, decode as decode_fft
-from ir_modulation import HELLO, Probe
-from telemetry_stream import frames, rate_hz
-from radar_protocol import NAV_STATES, RadarDecoder, SIZES as RADAR_SIZES
 from typing import Optional
 
-from PyQt6.QtCore import QObject, pyqtSignal
 from bleak import BleakClient, BleakScanner
+from display_text import Message
+from ir_compare import decode as decode_ir
+from ir_modulation import HELLO, Probe
+from mag_protocol import SIZES as MAG_SIZES
+from mag_protocol import decode_mag
+from mag_spectrum import SIZES as FFT_SIZES
+from mag_spectrum import decode as decode_fft
+from PyQt6.QtCore import QObject, pyqtSignal
+from radar_protocol import NAV_STATES, RadarDecoder
+from radar_protocol import SIZES as RADAR_SIZES
+from telemetry_stream import frames, rate_hz
 
 # BLE UUIDs for Nordic UART Service (NUS)
 NUS_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
@@ -113,8 +117,8 @@ class BLEReceiver(QObject):
     radar_received = pyqtSignal(dict)
     text_received = pyqtSignal(str)             # Text response (PID:, CAL:, etc.)
     connection_changed = pyqtSignal(bool, str)  # connected, device_name
-    scan_progress = pyqtSignal(str)             # status message
-    error_occurred = pyqtSignal(str)            # error message
+    scan_progress = pyqtSignal(object)             # status message
+    error_occurred = pyqtSignal(object)            # error message
 
     # Reconnect settings
     RECONNECT_DELAY = 2.0  # seconds before reconnect attempt
@@ -239,7 +243,7 @@ class BLEReceiver(QObject):
                 self.connection_changed.emit(False, "")
             if not self._running or not self.auto_reconnect:
                 break
-            self.scan_progress.emit(f"Disconnected. Reconnecting in {self.RECONNECT_DELAY}s...")
+            self.scan_progress.emit(Message("Disconnected. Reconnecting in {}s...", self.RECONNECT_DELAY))
             await asyncio.sleep(self.RECONNECT_DELAY)
 
     async def disconnect(self):
@@ -262,5 +266,5 @@ class BLEReceiver(QObject):
                 await asyncio.wait_for(client.write_gatt_char(NUS_RX_UUID, data, response=True), 2.5)
             return True
         except Exception as exc:
-            self.error_occurred.emit(f"Failed to send command: {exc}")
+            self.error_occurred.emit(Message("Failed to send command: {}", exc))
             return False

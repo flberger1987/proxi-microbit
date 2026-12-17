@@ -127,6 +127,12 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(sum(r["status"]=="OK" for r in rows if r["hz"]=="5000.0"), 0)
             self.assertIn("SIMULATION", tab.detail.text())
             self.assertIn("Kandidat", tab.detail.text())
+            dashboard.set_language("en")
+            self.assertIn("Common candidate",tab.detail.text())
+            self.assertIn("pulses",tab.choice.itemText(2))
+            self.assertTrue((tmp / "p12.en.png").exists())
+            dashboard.set_language("de")
+            self.assertIn("Kandidat", tab.detail.text())
             dashboard.close()
         create = ir.create_session
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()):

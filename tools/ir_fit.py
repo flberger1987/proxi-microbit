@@ -5,6 +5,7 @@ import zlib
 from dataclasses import dataclass
 
 import numpy as np
+from display_text import Message
 
 NODES = 17
 DATA = struct.Struct("<HH34H")
@@ -83,9 +84,13 @@ def device_fit(rows):
     for side, name in enumerate(("Links", "Rechts")):
         curve = interpolation(rows, side)
         if curve is None or len(curve.x) < 4:
-            raise ValueError(f"{name} · Mindestens vier verschiedene Abstände nötig.")
+            raise ValueError(
+                Message("{} · Mindestens vier verschiedene Abstände nötig.", name)
+            )
         if curve.x[0] > 10 or curve.x[-1] < 40:
-            raise ValueError(f"{name} · Messbereich muss 10 bis 40 cm abdecken.")
+            raise ValueError(
+                Message("{} · Messbereich muss 10 bis 40 cm abdecken.", name)
+            )
         end = min(end, int(np.floor(10 * curve.x[-1] + 1e-6)))
         curves.append(curve)
     grid = np.linspace(100, end, NODES) / 10
@@ -102,7 +107,9 @@ def device_fit(rows):
         ):
             label = ("Links", "Rechts")[side]
             raise ValueError(
-                f"{label} · Pegel nicht eindeutig trennbar. Nur lokale Auswertung."
+                Message(
+                    "{} · Pegel nicht eindeutig trennbar. Nur lokale Auswertung.", label
+                )
             )
         levels.append(tuple(map(int, quantized)))
     return DeviceFit(int(rows[0][2]), 100, end, tuple(levels))

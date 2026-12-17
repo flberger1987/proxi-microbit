@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 
+from display_text import Message, joined
 from proxi_sounds import library
 from PyQt6.QtCore import QUrl
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -151,7 +152,7 @@ class Take:
             writer.writeheader()
             for r in self.rows:
                 writer.writerow(dict(r, ende=reason))
-        summary = [f"{len(self.rows)} Werte"]
+        summary = [Message("{} Werte", len(self.rows))]
         if self.index == 5:
             last = next(
                 (
@@ -162,16 +163,22 @@ class Take:
                 None,
             )
             if last is not None:
-                summary.append(f"Restfehler {last:+.1f}°")
+                summary.append(Message("Restfehler {}°", format(last, "+.1f")))
         elif self.errors:
             summary.append(
-                f"Abweichung am Taktende Ø {sum(self.errors.values()) / len(self.errors):.1f}°"
+                Message(
+                    "Abweichung am Taktende Ø {}°",
+                    format(sum(self.errors.values()) / len(self.errors), ".1f"),
+                )
             )
         if self.audio_errors:
             summary.append(
-                f"Player-Versatz (Median) {median(self.audio_errors):.0f} ms"
+                Message(
+                    "Player-Versatz (Median) {} ms",
+                    format(median(self.audio_errors), ".0f"),
+                )
             )
-        return directory / name, " · ".join(summary)
+        return directory / name, joined(" · ", summary)
 
 
 class Music:

@@ -2,12 +2,15 @@
 Heading Variance Display Widget - Shows rolling 10s heading variance.
 """
 
-from collections import deque
 import math
+from collections import deque
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel, QHBoxLayout
+from display_text import Message
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont, QPainter, QColor, QPen, QBrush
+from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import QVBoxLayout, QWidget
+
+from ..i18n import Label
 
 
 class VarianceDisplayWidget(QWidget):
@@ -32,21 +35,21 @@ class VarianceDisplayWidget(QWidget):
         layout.setSpacing(2)
 
         # Title
-        title = QLabel("Heading σ (10s)")
+        title = Label("Heading σ (10s)")
         title.setFont(QFont("Monospace", 8))
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setStyleSheet("color: #888888;")
         layout.addWidget(title)
 
         # Value display
-        self.value_label = QLabel("--")
+        self.value_label = Label("--")
         self.value_label.setFont(QFont("Monospace", 24, QFont.Weight.Bold))
         self.value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.value_label.setStyleSheet("color: #888888;")
         layout.addWidget(self.value_label)
 
         # Sample count
-        self.count_label = QLabel("0 samples")
+        self.count_label = Label("0 samples")
         self.count_label.setFont(QFont("Monospace", 8))
         self.count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.count_label.setStyleSheet("color: #555555;")
@@ -63,7 +66,7 @@ class VarianceDisplayWidget(QWidget):
             self.heading_errors.popleft()
         self.heading_errors.append((timestamp_ms, math.radians(heading - target_heading)))
         self.sample_count = len(self.heading_errors)
-        self.count_label.setText(f"{self.sample_count} samples")
+        self.count_label.setText(Message("{} samples", self.sample_count))
         if self.sample_count < 10:
             self.value_label.setText("--")
             return

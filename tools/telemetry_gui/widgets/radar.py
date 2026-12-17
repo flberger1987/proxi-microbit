@@ -1,10 +1,12 @@
 """Read-only, scan-relative polar IR map with firmware decisions and timed replay."""
 
 import asyncio
-from collections import deque
 import math
 import time
+from collections import deque
 
+import radar_protocol as rp
+from display_text import Message, joined
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
 from PyQt6.QtGui import (
     QColor,
@@ -17,8 +19,6 @@ from PyQt6.QtGui import (
     QRadialGradient,
 )
 from PyQt6.QtWidgets import (
-    QCheckBox,
-    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -28,7 +28,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-import radar_protocol as rp
+
+from ..i18n import CheckBox, Combo, tr
 from .magnetometer import button, label
 
 MINT = "#51e4af"
@@ -50,10 +51,14 @@ def wedge(angle, span, inner, outer):
     path = QPainterPath()
     path.moveTo(point(angle - span / 2, inner))
     path.lineTo(point(angle - span / 2, outer))
-    path.arcTo(QRectF(-outer, -outer, 2 * outer, 2 * outer), 90 + angle - span / 2, span)
+    path.arcTo(
+        QRectF(-outer, -outer, 2 * outer, 2 * outer), 90 + angle - span / 2, span
+    )
     path.lineTo(point(angle + span / 2, inner))
     if inner:
-        path.arcTo(QRectF(-inner, -inner, 2 * inner, 2 * inner), 90 + angle + span / 2, -span)
+        path.arcTo(
+            QRectF(-inner, -inner, 2 * inner, 2 * inner), 90 + angle + span / 2, -span
+        )
     path.closeSubpath()
     return path
 
@@ -64,7 +69,11 @@ def text_at(p, x, y, text, color, size=12, bold=False):
     font.setBold(bold)
     p.setFont(font)
     p.setPen(QColor(color))
-    p.drawText(QRectF(x - 72, y - 11, 144, 22), Qt.AlignmentFlag.AlignCenter, text)
+    p.drawText(
+        QRectF(x - 72, y - 11, 144, 22),
+        Qt.AlignmentFlag.AlignCenter,
+        tr(p.device(), text),
+    )
 
 
 def tint(color, alpha):
@@ -78,7 +87,8 @@ def rel(angle, base):
         return "—"
     value = rp.signed(angle - base)
     return (
-        f"{abs(value):.0f}° " + ("links" if value > 0 else "rechts")
+        Message("{}° ", format(abs(value), ".0f"))
+        + ("links" if value > 0 else "rechts")
         if abs(value) >= 0.5
         else "geradeaus"
     )
@@ -110,7 +120,11 @@ class PolarView(QWidget):
         self.selected = None
 
     def geometry_for_plot(self):
-        return self.width() / 2, self.height() / 2, min(self.width() - 98, self.height() - 94) / 2
+        return (
+            self.width() / 2,
+            self.height() / 2,
+            min(self.width() - 98, self.height() - 94) / 2,
+        )
 
     def base(self):
         f = self.frame
@@ -123,7 +137,9 @@ class PolarView(QWidget):
             pos = event.position() - QPointF(x, y)
             if 20 < math.hypot(pos.x(), pos.y()) < r * 1.10:
                 angle = math.degrees(math.atan2(-pos.x(), -pos.y()))
-                self.selected = round((angle + self.base() - self.frame["origin"]) / 20) % 18
+                self.selected = (
+                    round((angle + self.base() - self.frame["origin"]) / 20) % 18
+                )
         self.update()
 
     def leaveEvent(self, event):
@@ -181,8 +197,14 @@ class PolarView(QWidget):
             if j % 2 == 0:
                 v = point(a, r + 25)
                 angle = int(rp.signed(a))
-                name = f"{angle:+d}°" if angle not in (0, -180) else ("0°" if not angle else "180°")
-                text_at(p, v.x(), v.y(), name, WHITE if not angle else DIM, 11, not angle)
+                name = (
+                    f"{angle:+d}°"
+                    if angle not in (0, -180)
+                    else ("0°" if not angle else "180°")
+                )
+                text_at(
+                    p, v.x(), v.y(), name, WHITE if not angle else DIM, 11, not angle
+                )
         for cm in (10, 25, 40, 55):
             d = r * cm / 55
             text_at(p, d - 3, 9, str(cm), DIM, 10)
@@ -200,12 +222,24 @@ class PolarView(QWidget):
                 p.drawLine(point(a, 22), point(a, r))
             if f["chosen"] != 255 and f["cells"][f["chosen"]] & 63:
                 a = offset + 20 * f["chosen"]
-                p.setPen(QPen(tint(MINT, 95 if f["flags"] & 16 else 255), 2, Qt.PenStyle.DashLine))
+                p.setPen(
+                    QPen(
+                        tint(MINT, 95 if f["flags"] & 16 else 255),
+                        2,
+                        Qt.PenStyle.DashLine,
+                    )
+                )
                 p.drawLine(point(a, 18), point(a, r + 3))
                 p.setBrush(QColor(MINT))
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawPolygon(
-                    QPolygonF([point(a, r - 11), point(a - 2.4, r - 23), point(a + 2.4, r - 23)])
+                    QPolygonF(
+                        [
+                            point(a, r - 11),
+                            point(a - 2.4, r - 23),
+                            point(a + 2.4, r - 23),
+                        ]
+                    )
                 )
             if f["heading"] is not None:
                 a = rp.signed(f["heading"] - base)
@@ -214,10 +248,14 @@ class PolarView(QWidget):
                 if f["flags"] & 2:
                     # Side-by-side symbols share one bearing. Sensor field of view is unknown.
                     for k, mm in enumerate((f["left"], f["right"])):
-                        v = point(a, r * mm / 55) + point(a + (90 if k == 0 else -90), 5)
+                        v = point(a, r * mm / 55) + point(
+                            a + (90 if k == 0 else -90), 5
+                        )
                         p.setPen(QPen(QColor(WHITE), 1.3))
                         p.setBrush(QColor(quality(mm)[1]))
-                        p.drawRoundedRect(QRectF(v.x() - 3.4, v.y() - 3.4, 6.8, 6.8), 1, 1)
+                        p.drawRoundedRect(
+                            QRectF(v.x() - 3.4, v.y() - 3.4, 6.8, 6.8), 1, 1
+                        )
                 p.save()
                 p.rotate(-a)
                 p.setBrush(QColor("#112332"))
@@ -225,7 +263,9 @@ class PolarView(QWidget):
                 p.drawEllipse(QPointF(), 17, 17)
                 p.setBrush(QColor(BLUE))
                 p.drawPolygon(
-                    QPolygonF([QPointF(0, -12), QPointF(-8, 8), QPointF(0, 4), QPointF(8, 8)])
+                    QPolygonF(
+                        [QPointF(0, -12), QPointF(-8, 8), QPointF(0, 4), QPointF(8, 8)]
+                    )
                 )
                 p.restore()
         p.resetTransform()
@@ -238,14 +278,22 @@ class PolarView(QWidget):
             age = f["ages"][j]
             desc = quality(val)[0]
             if val & 128:
-                desc += " · gemieden"
-            age_text = f"   ·   {age} s alt" if age < 255 else ""
-            info = f"{int(rp.signed(j * 20)):+d}° ab Scanachse   ·   {rp.distance(val & 63)} cm   ·   {desc}{age_text}"
-            p.fillRect(QRectF(8, self.height() - 34, self.width() - 16, 27), QColor("#102635"))
+                desc = Message("{}{}", desc, " · gemieden")
+            age_text = Message("   ·   {} s alt", age) if age < 255 else ""
+            info = Message(
+                "{}° ab Scanachse   ·   {} cm   ·   {}{}",
+                format(int(rp.signed(j * 20)), "+d"),
+                rp.distance(val & 63),
+                desc,
+                age_text,
+            )
+            p.fillRect(
+                QRectF(8, self.height() - 34, self.width() - 16, 27), QColor("#102635")
+            )
             p.drawText(
                 QRectF(10, self.height() - 34, self.width() - 20, 27),
                 Qt.AlignmentFlag.AlignCenter,
-                info,
+                tr(self, info),
             )
         if not f or self.stale:
             p.fillRect(QRectF(0, y - 23, self.width(), 46), tint("#0d1721", 230))
@@ -253,7 +301,12 @@ class PolarView(QWidget):
             p.drawText(
                 QRectF(0, y - 22, self.width(), 44),
                 Qt.AlignmentFlag.AlignCenter,
-                "Keine aktuellen Messwerte" if self.stale else "Warte auf Radardaten",
+                tr(
+                    self,
+                    "Keine aktuellen Messwerte"
+                    if self.stale
+                    else "Warte auf Radardaten",
+                ),
             )
         p.end()
 
@@ -297,7 +350,7 @@ class RadarWidget(QWidget):
         top.addWidget(label("Lokale Umgebung", WHITE, 21, True))
         self.mode = label("", MINT, 13, True)
         top.addWidget(self.mode, 1)
-        self.follow = QCheckBox("Fahrtrichtung oben")
+        self.follow = CheckBox("Fahrtrichtung oben")
         self.follow.toggled.connect(self.orient)
         top.addWidget(self.follow)
         self.live = button("Live", self.return_live)
@@ -354,7 +407,9 @@ class RadarWidget(QWidget):
             12,
         )
         info.addWidget(self.instructions)
-        self.message = label("Radar ist eine Darstellung der beiden IR-Sensoren.", DIM, 11)
+        self.message = label(
+            "Radar ist eine Darstellung der beiden IR-Sensoren.", DIM, 11
+        )
         info.addWidget(self.message)
         legend = QHBoxLayout()
         for name, color in (
@@ -370,7 +425,7 @@ class RadarWidget(QWidget):
         self.controls = QWidget()
         controls = QHBoxLayout(self.controls)
         controls.setContentsMargins(0, 0, 0, 0)
-        self.scene = QComboBox()
+        self.scene = Combo()
         self.scene.currentIndexChanged.connect(self.change_scene)
         controls.addWidget(self.scene)
         self.play = button("Start", self.play_pause)
@@ -384,7 +439,7 @@ class RadarWidget(QWidget):
         self.clock = label("")
         self.clock.setMinimumWidth(92)
         controls.addWidget(self.clock)
-        self.speed = QComboBox()
+        self.speed = Combo()
         self.speed.setStyleSheet("min-width:44px")
         self.speed.addItems(["1×", "4×", "8×", "16×"])
         self.speed.setCurrentIndex(2)
@@ -411,7 +466,13 @@ class RadarWidget(QWidget):
             self.bar.setValue(0)
             for cell in self.numbers:
                 cell.setText("—")
-            for text in (self.count, self.selection, self.choice, self.alert, self.events):
+            for text in (
+                self.count,
+                self.selection,
+                self.choice,
+                self.alert,
+                self.events,
+            ):
                 text.clear()
         elif self.frame:
             self.alert.setText("Verbindung unterbrochen. Karte eingefroren.")
@@ -498,7 +559,11 @@ class RadarWidget(QWidget):
     def decision(self):
         self.pause()
         position = next(
-            (k for k, f in enumerate(self.recording) if f["chosen"] != 255 or f["state"] in (8, 9)),
+            (
+                k
+                for k, f in enumerate(self.recording)
+                if f["chosen"] != 255 or f["state"] in (8, 9)
+            ),
             len(self.recording) - 1,
         )
         self.slider.setValue(position)
@@ -508,7 +573,9 @@ class RadarWidget(QWidget):
             return
         self.position = self.times[index]
         self.show_frame(self.recording[index])
-        self.clock.setText(f"{self.position / 1000:.1f} / {self.times[-1] / 1000:.1f} s")
+        self.clock.setText(
+            f"{self.position / 1000:.1f} / {self.times[-1] / 1000:.1f} s"
+        )
 
     def tick(self):
         now = time.monotonic()
@@ -517,7 +584,9 @@ class RadarWidget(QWidget):
                 from bisect import bisect_right
 
                 self.position += (
-                    (now - self.timer_base) * 1000 * (1, 4, 8, 16)[self.speed.currentIndex()]
+                    (now - self.timer_base)
+                    * 1000
+                    * (1, 4, 8, 16)[self.speed.currentIndex()]
                 )
                 self.timer_base = now
                 idx = bisect_right(self.times, self.position) - 1
@@ -529,7 +598,9 @@ class RadarWidget(QWidget):
             return
         if not self.online or not self.isVisible() or getattr(self.rx, "paused", False):
             return
-        if now - self.last_query >= 1.2 and (self.query_task is None or self.query_task.done()):
+        if now - self.last_query >= 1.2 and (
+            self.query_task is None or self.query_task.done()
+        ):
             self.last_query = now
             self.query_task = asyncio.ensure_future(self.rx.send_command("RADAR?"))
         if self.last_frame and now - self.last_frame > 1.0 and not self.view.stale:
@@ -545,7 +616,9 @@ class RadarWidget(QWidget):
         state = f["state"]
         flags = f["flags"]
         self.mode.setText(
-            ("Simulation" if self.simulation else "Wiedergabe") if self.replay else ("Simulation" if self.virtual else "Live · BLE")
+            ("Simulation" if self.simulation else "Wiedergabe")
+            if self.replay
+            else ("Simulation" if self.virtual else "Live · BLE")
         )
         self.title.setText(rp.STATES[state])
         self.title.setStyleSheet(
@@ -557,12 +630,16 @@ class RadarWidget(QWidget):
         self.bar.setRange(0, total)
         self.bar.setValue(min(total, known))
         count = (
-            f"Scan {f['scan']}   ·   {known}/{total} Sektoren" if known else "Aktuelle Frontmessung"
+            Message("Scan {}   ·   {}/{} Sektoren", f["scan"], known, total)
+            if known
+            else "Aktuelle Frontmessung"
         )
         if state in (4, 5, 6):
-            count += f"   ·   {f['samples']}/4 Proben"
+            count += Message("   ·   {}/4 Proben", f["samples"])
         elif known:
-            count += f"   ·   bis {max(a for a in f['ages'] if a != 255)} s alt"
+            count += Message(
+                "   ·   bis {} s alt", max(a for a in f["ages"] if a != 255)
+            )
         self.count.setText(count)
         self.bar.setVisible(bool(known or state in (4, 5, 6)))
         if not known:
@@ -577,17 +654,30 @@ class RadarWidget(QWidget):
             )
         if f["chosen"] != 255 and known:
             self.selection.setText(
-                f"Gewählt   ·   {rel(f['origin'] + 20 * f['chosen'], f['origin'])}"
+                Message(
+                    "Gewählt   ·   {}", rel(f["origin"] + 20 * f["chosen"], f["origin"])
+                )
             )
             self.choice.setText(
-                f"{f['width']} zusammenhängende Sektoren  ·  ab Scanachse {f['origin']:.0f}°"
+                Message(
+                    "{} zusammenhängende Sektoren  ·  ab Scanachse {}°",
+                    f["width"],
+                    format(f["origin"], ".0f"),
+                )
             )
         elif f["cursor"] != 255 and state in (3, 5):
             self.selection.setText(
-                f"Messrichtung   ·   {rel(f['origin'] + 20 * f['cursor'], f['origin'])}"
+                Message(
+                    "Messrichtung   ·   {}",
+                    rel(f["origin"] + 20 * f["cursor"], f["origin"]),
+                )
             )
             self.choice.setText(
-                f"Scanachse {f['origin']:.0f}°   ·   Restwinkel {abs(f['remaining']):.1f}°"
+                Message(
+                    "Scanachse {}°   ·   Restwinkel {}°",
+                    format(f["origin"], ".0f"),
+                    format(abs(f["remaining"]), ".1f"),
+                )
             )
         else:
             self.selection.setText(
@@ -607,11 +697,11 @@ class RadarWidget(QWidget):
         elif flags & 128:
             warning = "Rasche Annäherung · Tempo reduziert."
         else:
-            warning = (
-                "* 55 cm ist die Messgrenze. Ein schwaches Echo kann auch eine dunkle Fläche sein."
-            )
+            warning = "* 55 cm ist die Messgrenze. Ein schwaches Echo kann auch eine dunkle Fläche sein."
         self.alert.setText(warning)
-        sequence = self.recording[: self.slider.value() + 1] if self.replay else self.history
+        sequence = (
+            self.recording[: self.slider.value() + 1] if self.replay else self.history
+        )
         entries = []
         last = None
         for item in reversed(sequence):
@@ -624,21 +714,32 @@ class RadarWidget(QWidget):
             age = ((f["ms"] - item["ms"]) & 0xFFFFFFFF) / 1000
             name = rp.STATES[item["state"]]
             if item["cursor"] != 255:
-                name += f"   {rp.signed(item['cursor'] * 20):+d}°"
-            entries[-1] = f"vor {age:.1f} s    {name}"
-        self.events.setText("\n".join(entries) if state and self.height() >= 580 else "")
+                name = Message(
+                    "{}   {}°", name, format(rp.signed(item["cursor"] * 20), "+d")
+                )
+            entries[-1] = Message("vor {} s    {}", format(age, ".1f"), name)
+        self.events.setText(
+            joined("\n", entries) if state and self.height() >= 580 else ""
+        )
         self.instructions.setText(
             "Zeitachse zum Prüfen der einzelnen Entscheidungen verschieben."
             if self.replay
             else "↑ Automatik oder neuer Versuch\nView + ↑ Rundscan · B am Gerät stoppt"
         )
         if self.virtual and not self.replay:
-            self.instructions.setText("Virtueller Proxi · Neu setzt Position und Sensoren zurück.")
-        self.message.setText("IR-Reflexion · kein Kantensensor. Sektoren mit der Maus prüfen.")
+            self.instructions.setText(
+                "Virtueller Proxi · Neu setzt Position und Sensoren zurück."
+            )
+        self.message.setText(
+            "IR-Reflexion · kein Kantensensor. Sektoren mit der Maus prüfen."
+        )
 
     def open_recording(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Radarfahrt öffnen", str(rp.ROOT), "Radar (radar.json)"
+            self,
+            tr(self, "Radarfahrt öffnen"),
+            str(rp.ROOT),
+            tr(self, "Radar (radar.json)"),
         )
         if not path:
             return
@@ -648,13 +749,15 @@ class RadarWidget(QWidget):
             self.speed.setCurrentIndex(0)
             self.start_replay(frames, simulation)
         except (ValueError, TypeError, KeyError, OSError) as exc:
-            self.message.setText(f"Fehler beim Öffnen · {exc}")
+            self.message.setText(Message("Fehler beim Öffnen · {}", exc))
 
     def save(self):
         try:
             frames = self.recording if self.replay else list(self.history)
-            folder = rp.save_frames(frames, self.simulation if self.replay else self.virtual)
+            folder = rp.save_frames(
+                frames, self.simulation if self.replay else self.virtual
+            )
             self.grab().save(str(folder / "ansicht.png"))
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
         except (OSError, ValueError) as exc:
-            self.message.setText(f"Export fehlgeschlagen · {exc}")
+            self.message.setText(Message("Export fehlgeschlagen · {}", exc))

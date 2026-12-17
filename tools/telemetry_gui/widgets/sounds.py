@@ -6,10 +6,12 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
+from display_text import Message
 from proxi_sounds import EVENTS, notes, write
 from PyQt6.QtCore import QProcess, Qt, QTimer
 from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
+from ..i18n import Plot
 from .magnetometer import AMBER, GREEN, button, label
 
 
@@ -44,7 +46,7 @@ class SoundsWidget(QWidget):
         self.buttons = {}
         for i, (event, (name, control)) in enumerate(EVENTS.items()):
             b = button(
-                f"{name.replace('&', '&&')}\n{control}",
+                Message("{}\n{}", name.replace("&", "&&"), control),
                 lambda _, v=event: self.select(v),
             )
             b.setCheckable(True)
@@ -58,7 +60,7 @@ class SoundsWidget(QWidget):
         content.addLayout(right, 3)
         self.title = label("", GREEN, 18, True)
         right.addWidget(self.title)
-        self.graph = pg.PlotWidget(background="#101820")
+        self.graph = Plot(background="#101820")
         self.graph.setLabel("left", "Tonhöhe", units="Hz")
         self.graph.setLabel("bottom", "Zeit", units="ms")
         self.graph.showGrid(x=True, y=True, alpha=0.16)
@@ -131,19 +133,21 @@ class SoundsWidget(QWidget):
             freq[freq == 0] = np.nan
             self.line.setData(np.arange(len(freq)) * 5, freq, connect="finite")
             self.graph.setXRange(0, len(freq) * 5)
-            self.title.setText(f"{EVENTS[event][0]}   ·   {len(freq) * 5} ms")
+            self.title.setText(
+                Message("{}   ·   {} ms", EVENTS[event][0], len(freq) * 5)
+            )
         except Exception as exc:
-            self.info.setText(f"Vorschau nicht verfügbar · {exc}")
+            self.info.setText(Message("Vorschau nicht verfügbar · {}", exc))
 
     def level_changed(self):
         value = self.slider.value()
         unit = f"   ·   Proxi {self.synced} %" if self.synced is not None else ""
-        self.level.setText(f"Pegel {value} %{unit}")
+        self.level.setText(Message("Pegel {} %{}", value, unit))
         ready = self.online and self.supported and self.pending is None
         self.apply.setEnabled(ready and value != self.synced)
         self.play.setEnabled(ready and value > 0)
         self.play.setText(
-            f"{value} % übernehmen && spielen"
+            Message("{} % übernehmen && spielen", value)
             if self.supported and value and value != self.synced
             else "Auf Proxi spielen"
         )
@@ -267,4 +271,4 @@ class SoundsWidget(QWidget):
             self.player.start("/usr/bin/afplay", [str(path)])
             QTimer.singleShot(1000, self.finished)
         except Exception as exc:
-            self.info.setText(f"Vorschau nicht verfügbar · {exc}")
+            self.info.setText(Message("Vorschau nicht verfügbar · {}", exc))

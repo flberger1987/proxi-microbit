@@ -3,8 +3,11 @@
 import asyncio
 import time
 
+from display_text import Message
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+
+from ..i18n import Label
 
 PAD = (
     "Bereit",
@@ -61,7 +64,7 @@ def parse_status(text):
 
 
 def line(text="", size=14, color="#b6cbda", bold=False):
-    w = QLabel(text)
+    w = Label(text)
     w.setWordWrap(True)
     w.setStyleSheet(
         f"color:{color};font-size:{size}px;font-weight:{'bold' if bold else 'normal'};background:transparent"
@@ -185,8 +188,8 @@ class InputLinks(QWidget):
                     else tabs.indexOf(self.window.radar)
                 )
                 msg = "Ansicht gewechselt"
-            self.last.setText("CHERRY · " + msg)
-            self.window.statusbar.showMessage("CHERRY · " + msg, 3500)
+            self.last.setText(Message("CHERRY · {}", msg))
+            self.window.statusbar.showMessage(Message("CHERRY · {}", msg), 3500)
             return
         data = parse_status(text)
         if not data:
@@ -204,10 +207,15 @@ class InputLinks(QWidget):
         key_hint = ""
         if len(data) == 13:
             accepted, invalid, released, boots, faults = data[8:]
-            info += f"   ·   Starts {boots}   ·   Systemabstürze {faults}   ·   Zähler im RAM"
+            info += Message(
+                "   ·   Starts {}   ·   Systemabstürze {}   ·   Zähler im RAM",
+                boots,
+                faults,
+            )
             if k == 6:
                 key_text = (
-                    f"{accepted} gültige Berichte · {invalid} verworfen\n" + key_text
+                    Message("{} gültige Berichte · {} verworfen\n", accepted, invalid)
+                    + key_text
                 )
                 if released:
                     key_state = "Tastatur aktiv"
@@ -223,7 +231,7 @@ class InputLinks(QWidget):
         self.panels[0][0].setText(PAD[p])
         self.panels[1][0].setText(key_state)
         self.panels[0][1].setText(
-            f"{reports} gültige Berichte · {sessions} Anmeldungen\n"
+            Message("{} gültige Berichte · {} Anmeldungen\n", reports, sessions)
             + ("Profil gespeichert" if pair else "Kein gespeichertes Profil")
         )
         self.panels[1][1].setText(key_text)
@@ -239,7 +247,7 @@ class InputLinks(QWidget):
             else (
                 ""
                 if p in (2, 3, 4, 5, 6, 7, 8, 10)
-                else problem.get(pe, f"Letzter Status {pe}" if pe else "")
+                else problem.get(pe, Message("Letzter Status {}", pe) if pe else "")
             )
         )
         self.panels[1][2].setText(
@@ -258,5 +266,5 @@ class InputLinks(QWidget):
                     else "Kein Treffer im Suchfenster."
                 ),
                 -13: "Authentifizierung fehlgeschlagen.",
-            }.get(ke, f"Letzter Status {ke}" if ke else "")
+            }.get(ke, Message("Letzter Status {}", ke) if ke else "")
         )

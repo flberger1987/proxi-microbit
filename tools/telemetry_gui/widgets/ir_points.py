@@ -10,6 +10,7 @@ from pathlib import Path
 import ir_modulation as ir
 import numpy as np
 import pyqtgraph as pg
+from display_text import Message, joined
 from ir_fit import device_fit, fit_points
 from PyQt6.QtWidgets import (
     QDoubleSpinBox,
@@ -19,6 +20,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..i18n import Plot, tooltip, tr
 from .ir_setup import MODES
 from .magnetometer import AMBER, DIM, GREEN, button, label
 
@@ -115,12 +117,11 @@ class IRPoints(QWidget):
         self.clear = button("Neue Reihe", self.new)
         for b in (self.capture, self.fit, self.open_file, self.clear):
             line.addWidget(b)
-        self.capture.setToolTip(
-            "Speichert das jüngste Messpaar unverändert als CSV auf dem Mac."
+        tooltip(
+            self.capture,
+            "Speichert das jüngste Messpaar unverändert als CSV auf dem Mac.",
         )
-        self.clear.setToolTip(
-            "Beginnt eine weitere CSV. Die alte Datei bleibt erhalten."
-        )
+        tooltip(self.clear, "Beginnt eine weitere CSV. Die alte Datei bleibt erhalten.")
         self.info = label("", DIM, 12)
         root.addWidget(self.info)
         self.controls = QWidget()
@@ -134,7 +135,7 @@ class IRPoints(QWidget):
         transfer.addWidget(self.save)
         root.addWidget(self.controls)
         self.controls.hide()
-        self.plot = pg.PlotWidget(background="#10161d")
+        self.plot = Plot(background="#10161d")
         self.plot.setLabel("left", "Reflexion", units="mV")
         self.plot.getAxis("left").enableAutoSIPrefix(False)
         self.plot.setLabel("bottom", "Abstand", units="cm")
@@ -203,7 +204,12 @@ class IRPoints(QWidget):
 
     def description(self):
         fit = self.candidate
-        return f"{MODES[fit.mode]} · {fit.start / 10:g}–{fit.end / 10:g} cm"
+        return Message(
+            "{} · {}–{} cm",
+            MODES[fit.mode],
+            format(fit.start / 10, "g"),
+            format(fit.end / 10, "g"),
+        )
 
     def transfer(self, save):
         if (
@@ -229,7 +235,9 @@ class IRPoints(QWidget):
         self.waiting = None
         self.setup.fit_busy = False
         if text.startswith("IRERR:"):
-            self.report.setText("Abgelehnt · " + self.setup.message.text())
+            self.report.setText(
+                Message("{}{}", "Abgelehnt · ", self.setup.message.source_text)
+            )
         else:
             self.setup.last_query = 0
             self.setup.clear_raw()
@@ -248,7 +256,7 @@ class IRPoints(QWidget):
         self.fit.setText("Kurve anpassen")
         if self.mode in self.series:
             path, rows = self.series[self.mode]
-            self.info.setText(f"{len(rows)} Messpunkte · {path.name}")
+            self.info.setText(Message("{} Messpunkte · {}", len(rows), path.name))
         else:
             self.info.setText(
                 "Abstand eingeben und speichern. Reihenfolge frei, Wiederholungen möglich."
@@ -277,7 +285,7 @@ class IRPoints(QWidget):
                 path, rows = ir.ROOT / name, []
             append_point(path, row)
         except OSError as exc:
-            self.info.setText(f"Speichern fehlgeschlagen · {exc}")
+            self.info.setText(Message("Speichern fehlgeschlagen · {}", exc))
             return
         rows.append(row)
         self.last = row[1]
@@ -287,7 +295,15 @@ class IRPoints(QWidget):
         self.show_live()
         warn = "" if row[6] and row[13] else " · ADC markiert"
         self.info.setText(
-            f"✓ {len(rows)} · {row[3]:g} cm · L {row[4]:.3f} mV · R {row[5]:.3f} mV{warn} · {path.name}"
+            Message(
+                "✓ {} · {} cm · L {} mV · R {} mV{} · {}",
+                len(rows),
+                format(row[3], "g"),
+                format(row[4], ".3f"),
+                format(row[5], ".3f"),
+                warn,
+                path.name,
+            )
         )
         self.update_status()
 
@@ -306,10 +322,10 @@ class IRPoints(QWidget):
             curve = fit_points(rows, i)
             if curve is None:
                 self.curves[i].clear()
-                result.append(f"{name} · zwei gültige Abstände nötig")
+                result.append(Message("{} · zwei gültige Abstände nötig", name))
             else:
                 self.curves[i].setData(*curve)
-                result.append(f"{name} · {len(valid)} Werte")
+                result.append(Message("{} · {} Werte", name, len(valid)))
         self.controls.show()
         self.candidate = None
         try:
@@ -320,18 +336,23 @@ class IRPoints(QWidget):
             self.candidate = device_fit(rows)
             self.report.setText(self.description() + " · beide Sensoren")
         except ValueError as exc:
-            self.report.setText(str(exc))
+            self.report.setText(exc)
         self.chart.hide()
         self.plot.show()
         self.plot.enableAutoRange()
         self.fit.setText("Zum Live-Signal")
         self.info.setText(
-            f"{MODES[int(rows[0][2])]} · " + "   ".join(result) + f" · {path.name}"
+            Message("{} · ", MODES[int(rows[0][2])])
+            + joined("   ", result)
+            + Message(" · {}", path.name)
         )
 
     def browse(self):
         name, _ = QFileDialog.getOpenFileName(
-            self, "IR-Pegel laden", str(ir.ROOT), "IR-Messpunkte (*.csv)"
+            self,
+            tr(self, "IR-Pegel laden"),
+            str(ir.ROOT),
+            tr(self, "IR-Messpunkte (*.csv)"),
         )
         if not name:
             return
@@ -342,4 +363,4 @@ class IRPoints(QWidget):
             self.loaded = True
             self.update_status()
         except (OSError, ValueError, csv.Error) as exc:
-            self.info.setText(f"Lesefehler · {exc}")
+            self.info.setText(Message("Lesefehler · {}", exc))

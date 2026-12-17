@@ -8,11 +8,10 @@ from pathlib import Path
 import mag_spectrum as fft
 import numpy as np
 import pyqtgraph as pg
+from display_text import Message, joined
 from PyQt6.QtCore import QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QCheckBox,
-    QComboBox,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -22,10 +21,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..i18n import CheckBox, Combo, Plot, tr
 from .bench import BenchSession
 from .magnetometer import DIM, GREEN, button, label
 
 COLORS = ("#82bbff", "#55e2ad", "#ffae6c")
+
+
+SCENE_NAMES = (fft.SCENES[0], "Freilauf (FFT)", fft.SCENES[2])
 
 
 class SpectrumWidget(QWidget):
@@ -81,16 +84,16 @@ class SpectrumWidget(QWidget):
         chart = QVBoxLayout()
         body.addLayout(chart, 5)
         options = QHBoxLayout()
-        self.source = QComboBox()
+        self.source = Combo()
         self.source.addItems(fft.SOURCES)
-        self.axis = QComboBox()
+        self.axis = Combo()
         self.axis.addItems(fft.AXES)
-        self.wide = QCheckBox("Bis Nyquist")
+        self.wide = CheckBox("Bis Nyquist")
         for w in (self.source, self.axis, self.wide):
             options.addWidget(w)
         options.addStretch()
         chart.addLayout(options)
-        self.plot = pg.PlotWidget(background="#101820")
+        self.plot = Plot(background="#101820")
         self.plot.setLabel("bottom", "Frequenz", units="Hz")
         self.plot.showGrid(x=True, y=True, alpha=0.18)
         self.plot.setMenuEnabled(False)
@@ -100,7 +103,7 @@ class SpectrumWidget(QWidget):
         self.plot.addLegend(offset=(-10, 10), labelTextColor="#dfedf4")
         self.traces = []
         self.markers = []
-        for color, name in zip(COLORS, fft.SCENES):
+        for color, name in zip(COLORS, SCENE_NAMES):
             self.traces.append(
                 self.plot.plot(pen=pg.mkPen(color, width=1.8), name=name)
             )
@@ -134,7 +137,7 @@ class SpectrumWidget(QWidget):
         body.addSpacing(10)
         body.addLayout(panel, 2)
         panel.addWidget(label("Betriebszustände", "#e1ecf5", 17, True))
-        self.motor = QComboBox()
+        self.motor = Combo()
         self.motor.addItems(fft.DIRECTIONS)
         panel.addWidget(self.motor)
         setting = QHBoxLayout()
@@ -152,7 +155,7 @@ class SpectrumWidget(QWidget):
         panel.addWidget(self.automatic)
         panel.addWidget(self.confirm)
         self.buttons = []
-        for i, name in enumerate(fft.SCENES):
+        for i, name in enumerate(SCENE_NAMES):
             b = button(name, lambda _, s=i: self.begin(s))
             self.buttons.append(b)
             panel.addWidget(b)
@@ -217,7 +220,11 @@ class SpectrumWidget(QWidget):
 
         self.last_pwm = duty(pkt["motor_linear"]), duty(pkt["motor_angular"])
         self.pwm.setText(
-            f"PWM  Gehen {self.last_pwm[0]:+d} %  ·  Drehen {self.last_pwm[1]:+d} %"
+            Message(
+                "PWM  Gehen {} %  ·  Drehen {} %",
+                format(self.last_pwm[0], "+d"),
+                format(self.last_pwm[1], "+d"),
+            )
         )
 
     def setup_demo(self):
@@ -348,7 +355,10 @@ class SpectrumWidget(QWidget):
                         self.folder, self.records, getattr(self.rx, "virtual", False)
                     )
                     self.finish(
-                        f"{fft.SCENES[rec.meta['scene']]} gespeichert. Firmware-FFT bestätigt."
+                        Message(
+                            "{} gespeichert. Firmware-FFT bestätigt.",
+                            SCENE_NAMES[rec.meta["scene"]],
+                        )
                     )
             except (ValueError, OSError) as exc:
                 self.finish(str(exc))
@@ -366,7 +376,7 @@ class SpectrumWidget(QWidget):
         else:
             self.bench.finish()
         if phase == 5:
-            self.finish(f"Verworfen · {fft.REASONS[packet['reason']]}")
+            self.finish(Message("Verworfen · {}", fft.REASONS[packet["reason"]]))
         elif phase == 1:
             if self.bench.ident is not None:
                 self.message.setText(
@@ -374,7 +384,11 @@ class SpectrumWidget(QWidget):
                 )
             elif self.active:
                 self.message.setText(
-                    f"Jetzt {self.motor.currentText()} mit {self.target.value()} % PWM halten. Nur diesen Motor bewegen."
+                    Message(
+                        "Jetzt {} mit {} % PWM halten. Nur diesen Motor bewegen.",
+                        self.motor.source(),
+                        self.target.value(),
+                    )
                 )
             else:
                 self.message.setText("Motoren in Ruhe lassen …")
@@ -385,7 +399,9 @@ class SpectrumWidget(QWidget):
                 if self.bench.ident
                 else "Ansteuerung beibehalten."
             )
-            self.message.setText(f"Aufnahme · {packet['count']}/512\n{hint}")
+            self.message.setText(
+                Message("Aufnahme · {}/512\n{}", packet["count"], hint)
+            )
         elif phase in (3, 4):
             self.message.setText(
                 "Aufnahme beendet. Gamepad loslassen. Daten werden geprüft …"
@@ -426,14 +442,14 @@ class SpectrumWidget(QWidget):
         maxf = max((r.fs / band for r in self.records.values()), default=100 / band)
         self.plot.setXRange(0, maxf, padding=0.005)
         ymax = 0
-        for i, name in enumerate(fft.SCENES):
+        for i, name in enumerate(SCENE_NAMES):
             b = self.buttons[i]
             b.setText(
-                f"{'✓' if i in self.records else str(i + 1)}  {name}  ·  "
+                Message("{}  {}  ·  ", "✓" if i in self.records else str(i + 1), name)
                 + ("erneut messen" if i in self.records else "aufnehmen")
             )
             if auto and i:
-                b.setText(f"{name} · Motor starten")
+                b.setText(Message("{} · Motor starten", name))
             b.setEnabled(
                 bool(
                     allow
@@ -484,7 +500,11 @@ class SpectrumWidget(QWidget):
             )
         self.info.setText(
             ("Simulation   ·   " if self.demo else "")
-            + f"512 Proben   ·   {rate}   ·   Δf ≈ {(np.mean(rates) if rates else 100) / fft.N:.3f} Hz"
+            + Message(
+                "512 Proben   ·   {}   ·   Δf ≈ {} Hz",
+                rate,
+                format((np.mean(rates) if rates else 100) / fft.N, ".3f"),
+            )
         )
         self.contrast.clear()
         if 1 in self.records and 2 in self.records:
@@ -492,7 +512,11 @@ class SpectrumWidget(QWidget):
                 self.records[i].metrics(source, axis, full)[1] for i in (1, 2)
             )
             self.contrast.setText(
-                f"Last gegenüber Freilauf\nAC-RMS  {after - before:+.2f} {unit}"
+                Message(
+                    "Last gegenüber Freilauf\nAC-RMS  {} {}",
+                    format(after - before, "+.2f"),
+                    unit,
+                )
             )
         warnings = fft.differences(self.records)
         if self.motor.currentIndex() >= 2 and self.records:
@@ -504,13 +528,19 @@ class SpectrumWidget(QWidget):
         if source == 1 and any(not r.meta["flags"] & 1 for r in self.records.values()):
             warnings.append("Keine statische Kalibrierung in mindestens einer Reihe")
         self.warning.setText(
-            "  ·  ".join(warnings)
-            or f"Feldänderung, RMS und Amplitude in {unit}. DC-Δ bezieht sich auf den Stillstand."
+            joined("  ·  ", warnings)
+            or Message(
+                "Feldänderung, RMS und Amplitude in {}. DC-Δ bezieht sich auf den Stillstand.",
+                unit,
+            )
         )
 
     def open_session(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "FFT-Reihe laden", str(fft.ROOT), "Messreihe (session.json)"
+            self,
+            tr(self, "FFT-Reihe laden"),
+            str(fft.ROOT),
+            tr(self, "Messreihe (session.json)"),
         )
         if not path:
             return
@@ -526,7 +556,7 @@ class SpectrumWidget(QWidget):
             )
             self.redraw()
         except (ValueError, TypeError, KeyError, OSError, IndexError) as exc:
-            self.message.setText(f"Fehler beim Öffnen · {exc}")
+            self.message.setText(Message("Fehler beim Öffnen · {}", exc))
 
     def export(self):
         try:
@@ -539,4 +569,4 @@ class SpectrumWidget(QWidget):
             self.message.setText("CSV-Dateien und aktuelle Ansicht exportiert.")
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
         except OSError as exc:
-            self.message.setText(str(exc))
+            self.message.setText(exc)

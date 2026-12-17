@@ -4,9 +4,11 @@ IR Sensor Widget showing distance bars.
 Displays two vertical bars for left and right IR sensors with color gradient.
 """
 
-from PyQt6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel
-from PyQt6.QtCore import Qt, QRectF
-from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QLinearGradient, QFont
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen
+from PyQt6.QtWidgets import QWidget
+
+from ..i18n import tr
 
 
 class IRSensorWidget(QWidget):
@@ -105,7 +107,7 @@ class IRSensorWidget(QWidget):
         painter.drawText(
             QRectF(0, margin, width, title_height),
             Qt.AlignmentFlag.AlignCenter,
-            "IR SENSORS"
+            tr(self, "IR SENSORS")
         )
 
         bars_y = margin + title_height
@@ -141,7 +143,7 @@ class IRSensorWidget(QWidget):
             painter.drawText(
                 QRectF(x, bars_y + bar_height + 2, bar_width, 15),
                 Qt.AlignmentFlag.AlignCenter,
-                label
+                tr(self, label)
             )
 
             # Distance value (same color as bar)

@@ -8,20 +8,19 @@ from pathlib import Path
 import ir_modulation as ir
 import numpy as np
 import pyqtgraph as pg
+from display_text import Message, Reading, joined
 from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QPixmap
 from PyQt6.QtWidgets import (
-    QComboBox,
     QFileDialog,
     QHBoxLayout,
-    QLabel,
     QProgressBar,
-    QPushButton,
     QSizePolicy,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
+
+from ..i18n import Button, Combo, Label, Plot, Tabs, tr
 
 
 class IRProbeWidget(QWidget):
@@ -39,17 +38,17 @@ class IRProbeWidget(QWidget):
         side = QVBoxLayout()
         side.setSpacing(14)
         layout.addLayout(side, 1)
-        title = QLabel("IR-Sensoren")
+        title = Label("IR-Sensoren")
         title.setStyleSheet("font-size: 23px; font-weight: bold; color: white;")
         side.addWidget(title)
-        self.mode = QLabel()
+        self.mode = Label()
         self.mode.setStyleSheet("color: #42e29a; font-weight: bold; font-size: 14px;")
         side.addWidget(self.mode)
-        self.hint = QLabel()
+        self.hint = Label()
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet("font-size: 14px; color: #d3dbdf;")
         side.addWidget(self.hint)
-        self.detail = QLabel()
+        self.detail = Label()
         self.detail.setWordWrap(True)
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
         self.detail.setStyleSheet("color: #adbbca; font-size: 13px;")
@@ -66,40 +65,40 @@ class IRProbeWidget(QWidget):
             "QPushButton {padding:10px; background:#25303b; color:white; border-radius:5px;} "
             "QPushButton:hover {background:#34475a;} QPushButton:disabled {color:#84909a;}"
         )
-        self.start = QPushButton()
+        self.start = Button()
         self.start.setStyleSheet(
             style
             + "QPushButton:enabled {color:#0d1915; background:#42e29a; font-weight:bold;}"
         )
         self.start.clicked.connect(self.begin)
         side.addWidget(self.start)
-        self.stop = QPushButton("Aufnahme abbrechen")
+        self.stop = Button("Aufnahme abbrechen")
         self.stop.setStyleSheet(style)
         self.stop.clicked.connect(self.cancel)
         side.addWidget(self.stop)
         side.addStretch()
-        self.open_btn = QPushButton("Messordner öffnen")
+        self.open_btn = Button("Messordner öffnen")
         self.open_btn.setStyleSheet(style)
         self.open_btn.clicked.connect(self.open_folder)
         side.addWidget(self.open_btn)
-        self.load = QPushButton("Gespeichertes Ergebnis anzeigen")
+        self.load = Button("Gespeichertes Ergebnis anzeigen")
         self.load.setStyleSheet(style)
         self.load.clicked.connect(self.browse)
         side.addWidget(self.load)
-        self.choice = QComboBox()
+        self.choice = Combo()
         self.choice.setStyleSheet("background:#213747;color:white;padding:7px;")
         self.choice.addItems(
             ["Sprungantwort · 40 µs", "Sprungantwort · 10 µs"]
-            + [f"{ir.hz(k):.0f} Hz · 4 Pulse" for k in ir.HALVES]
+            + [Message("{} Hz · 4 Pulse", format(ir.hz(k), ".0f")) for k in ir.HALVES]
         )
-        self.single = QPushButton("Auswahl einmal messen")
+        self.single = Button("Auswahl einmal messen")
         self.single.setStyleSheet(style)
         self.single.clicked.connect(self.measure_single)
         side.insertWidget(7, self.choice)
         side.insertWidget(8, self.single)
-        self.pages = QTabWidget()
+        self.pages = Tabs()
         layout.addWidget(self.pages, 2)
-        self.chart = pg.PlotWidget(background="#10161d")
+        self.chart = Plot(background="#10161d")
         self.chart.addLegend()
         self.chart.showGrid(x=True, y=True, alpha=0.16)
         self.chart.setLabel("left", "Signal", units="mV")
@@ -113,7 +112,7 @@ class IRProbeWidget(QWidget):
         live_layout.setContentsMargins(0, 3, 0, 0)
         live_layout.addWidget(self.chart, 1)
         self.pages.addTab(live_page, "Live-Signal")
-        self.picture = QLabel()
+        self.picture = Label()
         self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.picture.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored
@@ -269,14 +268,18 @@ class IRProbeWidget(QWidget):
         lines = []
         for i, (name, r) in enumerate(zip(("Links", "Rechts"), rows)):
             if not r[2] or max(r[4:7]) >= 4095:
-                lines.append(f"{name}   ADC prüfen")
+                lines.append(Message("{}   ADC prüfen", name))
                 continue
             value = self.setup_panel.readout(i, r[8])
-            ambient = f"{r[7]:.2f}".replace(".", ",")
-            lines.append(f"{name}   {value}\nUmgebung {ambient} mV\nBereich {r[3]} mV")
+            ambient = Reading(f"{r[7]:.2f}")
+            lines.append(
+                Message(
+                    "{}   {}\nUmgebung {} mV\nBereich {} mV", name, value, ambient, r[3]
+                )
+            )
         if any("cm*" in line for line in lines):
             lines.append("* Messgrenze der aktiven Kennlinie")
-        self.detail.setText("\n\n".join(lines))
+        self.detail.setText(joined("\n\n", lines))
 
     def measure_single(self):
         if not self.connected or not self.receiver.probe or self.task:
@@ -289,7 +292,7 @@ class IRProbeWidget(QWidget):
 
     async def single_trace(self, probe, code):
         self.chart.setLabel("bottom", "Zeit", units="µs")
-        self.chart.setTitle(self.choice.currentText())
+        self.chart.setTitle(self.choice.source())
         summary = []
         for i, side in enumerate(ir.SIDES):
             gain = await ir.choose_gain(probe, side)
@@ -308,10 +311,14 @@ class IRProbeWidget(QWidget):
                 amplitude = np.mean(mv[1::2] - (mv[:-1:2] + mv[2::2]) / 2)
             self.lines[side].setData(x, mv)
             summary.append(
-                f"{'Links' if side == 'L' else 'Rechts'}   {amplitude:.2f} mV"
+                Message(
+                    "{}   {} mV",
+                    "Links" if side == "L" else "Rechts",
+                    format(amplitude, ".2f"),
+                )
             )
             self.progress(i + 1, 2)
-        self.detail.setText("Einzelmessung abgeschlossen\n" + "\n".join(summary))
+        self.detail.setText(joined("\n", ["Einzelmessung abgeschlossen", *summary]))
 
     def begin(self):
         if not self.connected or not self.receiver.probe or self.task:
@@ -364,7 +371,11 @@ class IRProbeWidget(QWidget):
         self.bar.setRange(0, total)
         self.bar.setValue(n)
         self.detail.setText(
-            f"{n} von {total} Durchläufen abgeschlossen\n250 Hz bis 5 kHz · beide Seiten"
+            Message(
+                "{} von {} Durchläufen abgeschlossen\n250 Hz bis 5 kHz · beide Seiten",
+                n,
+                total,
+            )
         )
 
     def cancel(self):
@@ -381,7 +392,9 @@ class IRProbeWidget(QWidget):
                 "Aufnahme angehalten. Den letzten Block erneut starten."
             )
         elif task.exception():
-            self.detail.setText(f"Aufnahme fehlgeschlagen. {task.exception()}")
+            self.detail.setText(
+                Message("Aufnahme fehlgeschlagen. {}", task.exception())
+            )
 
     def open_folder(self):
         if self.results:
@@ -395,26 +408,46 @@ class IRProbeWidget(QWidget):
             self.load.setText("Gespeichertes Ergebnis anzeigen")
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Ergebnis öffnen", str(ir.ROOT), "IR-Profil (p12.png)"
+            self,
+            tr(self, "Ergebnis öffnen"),
+            str(ir.ROOT),
+            tr(self, "IR-Profil (p12.png)"),
         )
         if path:
             try:
                 self.preview(Path(path).parent)
             except (OSError, ValueError) as exc:
-                self.detail.setText(str(exc))
+                self.detail.setText(exc)
 
-    def preview(self, folder):
-        picture = QPixmap(str(folder / "p12.png"))
+    def translate_report(self):
+        if self.results and self.pages.isTabVisible(1):
+            try:
+                self._load_report(self.results)
+                self.scale_preview()
+            except (OSError, ValueError) as exc:
+                self.detail.setText(exc)
+
+    def _load_report(self, folder):
+        # Older sessions contain only the original German report.
+        english = (
+            getattr(self.window(), "language", "de") == "en"
+            and (folder / "p12.en.png").exists()
+            and (folder / "ergebnis.en.txt").exists()
+        )
+        picture = QPixmap(str(folder / ("p12.en.png" if english else "p12.png")))
         if picture.isNull():
             raise ValueError("Kein auswertbares Diagramm gefunden.")
         self.detail.setText(
-            (folder / "ergebnis.txt")
+            (folder / ("ergebnis.en.txt" if english else "ergebnis.txt"))
             .read_text(encoding="utf-8")
-            .split("Einschwingen im")[0]
+            .split("Settling within" if english else "Einschwingen im")[0]
             .strip()
         )
         self.results = folder
         self.original = picture
+
+    def preview(self, folder):
+        self._load_report(folder)
         self.pages.setTabVisible(1, True)
         self.pages.setCurrentIndex(1)
         self.load.setText("Zurück zur Live-Anzeige")

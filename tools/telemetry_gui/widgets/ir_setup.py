@@ -10,16 +10,11 @@ from datetime import datetime
 import ir_modulation as ir
 import numpy as np
 import pyqtgraph as pg
+from display_text import Message, Reading
 from PyQt6.QtCore import QTimer, pyqtSignal
-from PyQt6.QtWidgets import (
-    QComboBox,
-    QGridLayout,
-    QHBoxLayout,
-    QProgressBar,
-    QVBoxLayout,
-    QWidget,
-)
+from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
 
+from ..i18n import Combo, Plot, tooltip
 from .magnetometer import AMBER, DIM, GREEN, button, label
 
 WHITE = "#edf6ff"
@@ -60,31 +55,51 @@ def coefficients(points):
     for i, name in enumerate(("Links", "Rechts")):
         (zero, n0), (end, n1) = points[0][i], points[-1][i]
         if abs(zero - end) > max(6, 4 * max(n0, n1)):
-            raise ValueError(name + " · Leerwert driftet. Licht und Aufbau prüfen.")
+            raise ValueError(
+                Message("{}{}", name, " · Leerwert driftet. Licht und Aufbau prüfen.")
+            )
         values = [p[i][0] for p in points[1:7]]
         if max(values[1:]) > 4095:
             raise ValueError(
-                f"{name} · Über 150 mV ab 18 cm. Rohdaten als JSON auf dem Mac gespeichert."
+                Message(
+                    "{} · Über 150 mV ab 18 cm. Rohdaten als JSON auf dem Mac gespeichert.",
+                    name,
+                )
             )
         values[0] = min(4095, values[0])
         if values[0] - values[-1] < 100:
-            raise ValueError(f"{name} · Zu wenig Änderung zwischen 10 und 55 cm.")
+            raise ValueError(
+                Message("{} · Zu wenig Änderung zwischen 10 und 55 cm.", name)
+            )
         if values[-1] <= max(zero, end) + 3 * max(n0, n1, points[6][i][1]):
             raise ValueError(
-                f"{name} · 55 cm nicht trennbar. Echo {(values[-1] - max(zero, end)) * MV:+.2f} mV zum Leerwert. Freie Abstände unter Live-Signal messen."
+                Message(
+                    "{} · 55 cm nicht trennbar. Echo {} mV zum Leerwert. Freie Abstände unter Live-Signal messen.",
+                    name,
+                    format((values[-1] - max(zero, end)) * MV, "+.2f"),
+                )
             )
         for j in range(5):
             if values[j] - values[j + 1] < max(
                 3, 2 * max(points[j + 1][i][1], points[j + 2][i][1])
             ):
                 raise ValueError(
-                    f"{name} · {POINTS[j + 1] // 10} und {POINTS[j + 2] // 10} cm nicht trennbar."
+                    Message(
+                        "{} · {} und {} cm nicht trennbar.",
+                        name,
+                        POINTS[j + 1] // 10,
+                        POINTS[j + 2] // 10,
+                    )
                 )
         check = points[7][i][0]
         predicted = np.interp(check, values[::-1], POINTS[1:7][::-1])
         if abs(predicted - 300) > 35:
             raise ValueError(
-                f"{name} · Gegenprobe bei 30 cm ergibt {predicted / 10:.1f} cm."
+                Message(
+                    "{} · Gegenprobe bei 30 cm ergibt {} cm.",
+                    name,
+                    format(predicted / 10, ".1f"),
+                )
             )
         result.extend(values)
     return result
@@ -110,7 +125,9 @@ class IRModeBar(QWidget):
         ):
             b = button(title, lambda _, n=i: setup.choose(n))
             b.setCheckable(True)
-            b.setToolTip(MODES[i] + " je Phase · Beide IR-Sender · Nur im RAM")
+            tooltip(
+                b, Message("{}{}", MODES[i], " je Phase · Beide IR-Sender · Nur im RAM")
+            )
             b.setMinimumHeight(30)
             b.setStyleSheet(
                 "QPushButton{color:#d5e7f2;background:#20313d;border:1px solid #354d5e;"
@@ -122,17 +139,19 @@ class IRModeBar(QWidget):
             switches.addWidget(b, 1)
             self.buttons.append(b)
         self.reference = button("Leerwert merken", setup.reference)
-        self.reference.setToolTip(
-            "Pro Modus die letzten fünf Messpaare bei freier Sicht merken. Nur für die Anzeige."
+        tooltip(
+            self.reference,
+            "Pro Modus die letzten fünf Messpaare bei freier Sicht merken. Nur für die Anzeige.",
         )
         switches.addWidget(self.reference)
         values = QHBoxLayout()
         root.addLayout(values)
         self.levels = [label("", c, 13, True) for c in (GREEN, AMBER)]
         for field in self.levels:
-            field.setToolTip(
+            tooltip(
+                field,
                 "Reflexion in mV und gefilterter Abstand vom Proxi. "
-                "Ein Stern kennzeichnet die Messgrenze. Ein schwaches Echo kann auch eine dunkle Fläche sein."
+                "Ein Stern kennzeichnet die Messgrenze. Ein schwaches Echo kann auch eine dunkle Fläche sein.",
             )
             values.addWidget(field, 4)
         self.note = label("", DIM, 12)
@@ -171,8 +190,8 @@ class IRModeBar(QWidget):
                 else:
                     text = c.readout(i, r[8])
                     if ref is not None:
-                        text += f"\nΔ {r[8] - ref[i]:+.2f} mV".replace(".", ",")
-            field.setText(side + "  " + text)
+                        text += Message("\nΔ {} mV", Reading(f"{r[8] - ref[i]:+.2f}"))
+            field.setText(Message("{}  {}", side, text))
         if not c.connected:
             note = "Keine Live-Verbindung"
         elif c.pending or c.fit_busy:
@@ -186,11 +205,10 @@ class IRModeBar(QWidget):
         elif c.samples is not None:
             note = "Messpunkt läuft"
         else:
-            note = ("Eigene Kurve" if c.custom else "Werkskurve") + (
-                " · RAM" if c.dirty else " · Gespeichert"
-            )
+            profile = "Eigene Kurve" if c.custom else "Werkskurve"
             if c.fit_signature and c.fit_span:
-                note = c.fit_span + (" · RAM" if c.dirty else " · Gespeichert")
+                profile = c.fit_span
+            note = Message("{}{}", profile, " · RAM" if c.dirty else " · Gespeichert")
             if ref is not None:
                 note += " · Δ zum Leerwert"
         self.note.setText(note)
@@ -222,7 +240,7 @@ class IRSetup(QWidget):
         root.setContentsMargins(10, 12, 10, 6)
         root.setSpacing(10)
         head = QHBoxLayout()
-        self.select = QComboBox()
+        self.select = Combo()
         self.select.setStyleSheet(
             "background:#233946;color:#eff8ff;padding:6px;border-radius:4px"
         )
@@ -243,7 +261,7 @@ class IRSetup(QWidget):
                 12,
             )
         )
-        self.plot = pg.PlotWidget(background="#101c26")
+        self.plot = Plot(background="#101c26")
         self.plot.setMinimumHeight(115)
         self.plot.setLabel("left", "Reflexion", units="mV")
         self.plot.getAxis("left").enableAutoSIPrefix(False)
@@ -369,7 +387,7 @@ class IRSetup(QWidget):
                 cm += " cm*"
             else:
                 cm += " cm"
-        return f"{reflection:.2f} mV · {cm}".replace(".", ",")
+        return Message("{} mV · {}", Reading(f"{reflection:.2f}"), Reading(cm))
 
     def motion(self, p):
         self.last_motion = time.monotonic()
@@ -455,9 +473,10 @@ class IRSetup(QWidget):
             text = (
                 "Freie Sicht · Karte entfernen"
                 if not mm
-                else ("Gegenprobe" if j == 7 else "Weiße Karte") + f" bei {mm // 10} cm"
+                else ("Gegenprobe" if j == 7 else "Weiße Karte")
+                + Message(" bei {} cm", mm // 10)
             )
-            text = f"{j + 1} / {len(POINTS)}   ·   " + text
+            text = Message("{} / {}   ·   ", j + 1, len(POINTS)) + text
         self.step.setText(text)
         self.update_buttons()
 
@@ -515,7 +534,11 @@ class IRSetup(QWidget):
             self.history.append(point)
             self.data.append(samples)
             self.message.setText(
-                f"Links {point[0][0] * 150 / 4096:.2f} mV    ·    Rechts {point[1][0] * 150 / 4096:.2f} mV"
+                Message(
+                    "Links {} mV    ·    Rechts {} mV",
+                    format(point[0][0] * 150 / 4096, ".2f"),
+                    format(point[1][0] * 150 / 4096, ".2f"),
+                )
             )
             if len(self.history) == len(POINTS):
                 ir.ROOT.mkdir(parents=True, exist_ok=True)
@@ -540,7 +563,7 @@ class IRSetup(QWidget):
                     "Gegenprobe bestanden. Kurven erst im RAM testen, dann dauerhaft speichern."
                 )
         except (ValueError, OSError) as exc:
-            self.message.setText(str(exc))
+            self.message.setText(exc)
         self.draw()
 
     def upload(self):
@@ -637,11 +660,12 @@ class IRSetup(QWidget):
             self.live_error = ""
         self.dirty = bool(dirty)
         self.state.setText(
-            MODES[mode]
-            + "  ·  "
-            + ("Eigene Kurven" if mask & (1 << mode) else "Werkskurve")
-            + "  ·  "
-            + ("RAM" if dirty else "Gespeichert")
+            Message(
+                "{}  ·  {}  ·  {}",
+                MODES[mode],
+                "Eigene Kurven" if mask & (1 << mode) else "Werkskurve",
+                "RAM" if dirty else "Gespeichert",
+            )
         )
         if self.pending:
             cmd = self.pending[0]

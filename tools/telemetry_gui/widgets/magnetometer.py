@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
+from display_text import Message, joined
 from mag_protocol import (
     CSV_HEADER,
     DIRECTIONS,
@@ -24,18 +25,16 @@ from mag_protocol import (
 from PyQt6.QtCore import QPointF, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
-    QLabel,
     QProgressBar,
-    QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from ..i18n import Button, CheckBox, Label, Plot, tr
 from .bench import BenchSession
 
 GREEN, AMBER, BLUE, DIM = "#55e2ad", "#ffae6c", "#80b9ff", "#9aaebe"
@@ -79,7 +78,7 @@ def rejection_reason(model):
 
 
 def label(text="", color=DIM, size=13, bold=False):
-    item = QLabel(text)
+    item = Label(text)
     item.setTextFormat(Qt.TextFormat.PlainText)
     item.setStyleSheet(
         f"font-size:{size}px; color:{color}; font-weight:{600 if bold else 400}; background:transparent;"
@@ -89,7 +88,7 @@ def label(text="", color=DIM, size=13, bold=False):
 
 
 def button(text, fn, primary=False):
-    b = QPushButton(text)
+    b = Button(text)
     b.setMinimumHeight(33)
     b.setStyleSheet(
         "QPushButton {border-radius:5px; padding: 6px 12px; font-size:13px;"
@@ -178,7 +177,7 @@ class FieldCloud(QWidget):
             painter.setPen(QPen(QColor("#52667a"), 1))
             painter.drawLine(QPointF(-x, -y), QPointF(x, y))
             painter.setPen(QColor("#ccdae6"))
-            painter.drawText(QPointF(x * 1.07 - 4, y * 1.07 + 4), name)
+            painter.drawText(QPointF(x * 1.07 - 4, y * 1.07 + 4), tr(self, name))
         for values, color, visible in clouds:
             if not len(values) or not visible:
                 continue
@@ -194,8 +193,12 @@ class FieldCloud(QWidget):
             painter.drawEllipse(QPointF(*points[-1, :2]), 4.1, 4.1)
         painter.resetTransform()
         painter.setPen(QColor(DIM))
-        painter.drawText(14, 22, f"±{bound} µT   ·   {len(self.raw)} Punkte")
-        painter.drawText(14, h - 13, "Ziehen zum Drehen   /   Scrollen zum Zoomen")
+        painter.drawText(
+            14, 22, tr(self, Message("±{} µT   ·   {} Punkte", bound, len(self.raw)))
+        )
+        painter.drawText(
+            14, h - 13, tr(self, "Ziehen zum Drehen   /   Scrollen zum Zoomen")
+        )
         painter.end()
 
 
@@ -237,7 +240,7 @@ class MagnetometerWidget(QWidget):
             b.setCheckable(True)
             switches.addWidget(b)
         switches.addStretch()
-        self.raw_check, self.fixed_check = QCheckBox("Roh"), QCheckBox("Korrigiert")
+        self.raw_check, self.fixed_check = CheckBox("Roh"), CheckBox("Korrigiert")
         self.home_btn = button("Ansicht zurück", lambda: self.cloud.home())
         self.resume_btn = button("Live", self.resume_cloud)
         switches.addWidget(self.resume_btn)
@@ -321,7 +324,7 @@ class MagnetometerWidget(QWidget):
             ("Feldstärke", "µT", ("Nur statisch", "Im Kursfilter")),
             ("Motoransteuerung", "%", ("Gehen", "Drehen")),
         ]:
-            plot = pg.PlotWidget(background="#101820")
+            plot = Plot(background="#101820")
             plot.addLegend(offset=(8, 6))
             plot.setLabel("left", title, units=unit)
             plot.setLabel("bottom", "Zeit", units="s")
@@ -376,7 +379,7 @@ class MagnetometerWidget(QWidget):
         self.motor_quality = label("", GREEN, 14, True)
         # A checkable button gives the entire row a visible, clickable target
         # on macOS, where the native dark checkbox indicator blends into the panel.
-        self.armed = QPushButton("Aufbau bestätigen · Proxi fixiert, Beine frei")
+        self.armed = Button("Aufbau bestätigen · Proxi fixiert, Beine frei")
         self.armed.setCheckable(True)
         self.armed.setMinimumHeight(36)
         self.armed.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -510,7 +513,9 @@ class MagnetometerWidget(QWidget):
             self.bench.confirm()
         elif self.bench.confirmed:
             self.bench.finish()
-        if self.message.text().startswith(("Magnetdaten konnten", "Antwort verzögert")):
+        if self.message.source_text.startswith(
+            ("Magnetdaten konnten", "Antwort verzögert")
+        ):
             self.message.clear()
         if (
             self.latest
@@ -634,7 +639,7 @@ class MagnetometerWidget(QWidget):
             ),
             encoding="utf-8",
         )
-        self.message.setText(f"Gespeichert · {name}")
+        self.message.setText(Message("Gespeichert · {}", name))
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT)))
 
     def refresh(self):
@@ -690,12 +695,13 @@ class MagnetometerWidget(QWidget):
             + ";"
         )
         self.status.setText(
-            ("Simulation   ·   " if self.demo else "")
-            + ("Kalibriert" if flags & 1 else "Unkalibriert")
-            + (
+            Message(
+                "{}{}{}",
+                "Simulation   ·   " if self.demo else "",
+                "Kalibriert" if flags & 1 else "Unkalibriert",
                 "   ·   Motorkorrektur aktiv"
                 if flags & 4
-                else "   ·   Motorkorrektur aus"
+                else "   ·   Motorkorrektur aus",
             )
         )
         self.cancel.setText("Verwerfen" if candidate else "Abbrechen")
@@ -751,7 +757,12 @@ class MagnetometerWidget(QWidget):
             min(600, s["progress"]) if active else (600 if flags & 1 else 0)
         )
         self.stage.setText(
-            f"{s['progress']}/600  ·  {mask.bit_count()}/6 Lagen  ·  ca. {(600 - s['progress'] + 19) // 20} s"
+            Message(
+                "{}/600  ·  {}/6 Lagen  ·  ca. {} s",
+                s["progress"],
+                mask.bit_count(),
+                (600 - s["progress"] + 19) // 20,
+            )
             if active
             else (
                 STATES[s["state"]]
@@ -761,7 +772,7 @@ class MagnetometerWidget(QWidget):
         )
         for i, face in enumerate(self.faces):
             ok = mask & (1 << i)
-            face.setText(("✓  " if ok else "○  ") + FACES[i])
+            face.setText(Message("{}{}", "✓  " if ok else "○  ", FACES[i]))
             face.setStyleSheet(
                 "padding:4px;border-radius:5px; font-size:12px;"
                 + (
@@ -784,7 +795,9 @@ class MagnetometerWidget(QWidget):
             lo, hi = np.percentile(self.cloud.raw, [0.5, 99.5], axis=0)
             octants = (self.cloud.raw > (lo + hi) * 0.5) @ np.array([1, 2, 4])
             visited = np.count_nonzero(np.bincount(octants, minlength=8) >= 3)
-            self.octants.setText(f"Magnetfeld · {visited}/8 Sektoren im Diagramm")
+            self.octants.setText(
+                Message("Magnetfeld · {}/8 Sektoren im Diagramm", visited)
+            )
         else:
             self.octants.setText("Auch die Zwischenlagen langsam durchlaufen.")
         self.cloud.update()
@@ -817,12 +830,15 @@ class MagnetometerWidget(QWidget):
         )
         self.requirements.setVisible(not (candidate or state == State.TRAIN))
         self.requirements.setText(
-            "\n".join(
-                ("✓  " if yes else "○  ") + label
-                for yes, label in [
-                    (flags & 1, "Gültiges Kompassprofil"),
-                    (flags & 32, "Gamepad freigegeben und Motoren aus"),
-                ]
+            joined(
+                "\n",
+                [
+                    Message("{}{}", "✓  " if yes else "○  ", label)
+                    for yes, label in [
+                        (flags & 1, "Gültiges Kompassprofil"),
+                        (flags & 32, "Gamepad freigegeben und Motoren aus"),
+                    ]
+                ],
             )
         )
 
@@ -857,7 +873,7 @@ class MagnetometerWidget(QWidget):
                 else:
                     idx = s["progress"] // WINDOW
                     action = DIRECTIONS[(idx // 2) % 4] if idx % 2 else "Ruhefeld"
-                    stage = f"Automatik · {idx + 1}/17 · {action}"
+                    stage = Message("Automatik · {}/17 · {}", idx + 1, action)
         elif state == State.REJECTED:
             stage = rejection_reason(model)
         elif not flags & 1:
@@ -883,9 +899,17 @@ class MagnetometerWidget(QWidget):
                 else "Vor dem Start den Aufbau bestätigen."
             )
         if candidate:
-            stage += "\nBlau gestrichelt · Vorschau der Korrektur"
+            stage = Message(
+                "{}\n{}", stage, "Blau gestrichelt · Vorschau der Korrektur"
+            )
         self.stage.setText(stage)
-        self.power.setText(f"Gehen {s['walk']:+d} %    Drehen {s['turn']:+d} %")
+        self.power.setText(
+            Message(
+                "Gehen {} %    Drehen {} %",
+                format(s["walk"], "+d"),
+                format(s["turn"], "+d"),
+            )
+        )
         self.armed.setEnabled(not (candidate or state == State.TRAIN))
         self.action.setText(
             "Speichern und aktivieren"
@@ -912,19 +936,26 @@ class MagnetometerWidget(QWidget):
         )
         if model and model["mode"]:
             kind = {1: "Gespeichert", 2: "Vorschlag", 3: "Abgelehnt"}[model["mode"]]
-            lines = [f"{kind} · µT bei 100 % PWM", "             X      Y      Z"]
+            lines = [
+                Message("{} · µT bei 100 % PWM", kind),
+                "             X      Y      Z",
+            ]
             for name, effect in zip(DIRECTIONS, model["effects"]):
                 values = (
                     "".join(f"{n:+7.1f}" for n in effect)
                     if any(effect)
                     else "  ohne Korrektur"
                 )
-                lines.append(f"{name:<9}" + values)
-            self.effects.setText("\n".join(lines))
+                lines.append(Message("{:<9}{}", name, values))
+            self.effects.setText(joined("\n", lines))
             count = sum(any(effect) for effect in model["effects"])
             self.motor_quality.setText(
-                f"Prüffehler   {model['before']:.2f} → {model['after']:.2f} µT"
-                f"   ·   {count}/4 Richtungen"
+                Message(
+                    "Prüffehler   {} → {} µT   ·   {}/4 Richtungen",
+                    format(model["before"], ".2f"),
+                    format(model["after"], ".2f"),
+                    count,
+                )
             )
         else:
             self.effects.setText(

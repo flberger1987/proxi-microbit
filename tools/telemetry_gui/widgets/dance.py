@@ -9,10 +9,12 @@ from pathlib import Path
 
 import dance_sync as sync
 import proxi_sounds as audio
+from display_text import Message, Reading
 from PyQt6.QtCore import QProcess, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QPainter
-from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QSpinBox, QVBoxLayout, QWidget
 
+from ..i18n import Button, tooltip, tr
 from .magnetometer import button, label
 
 NAMES = ("Pendel", "Doppelbeat", "Orbit", *sync.TITLES)
@@ -132,7 +134,7 @@ class Stage(QWidget):
                     if center
                     else Qt.AlignmentFlag.AlignLeft
                 ),
-                value,
+                tr(self, value),
             )
 
         top = h / 2 - 88
@@ -140,9 +142,9 @@ class Stage(QWidget):
             c = self.index == 5
             dur = sync.DURATIONS[self.index - 3]
             title = (
-                f"Zielkurs {self.goal}°"
+                Message("Zielkurs {}°", self.goal)
                 if c
-                else f"{NAMES[self.index]}    ·    120 BPM"
+                else Message("{}    ·    120 BPM", NAMES[self.index])
             )
             text(QRectF(left, top, width, 28), title, 20, color)
 
@@ -154,7 +156,9 @@ class Stage(QWidget):
                 return f"{v:+}°" if v else "0°"
 
             if self.elapsed < 0:
-                line = "Vorlauf  ·  " + f"{-self.elapsed / 1000:.1f} s"
+                line = Message(
+                    "{}  {} s", "Vorlauf  ·", Reading(f"{-self.elapsed / 1000:.1f}")
+                )
             elif c:
                 line = "Kürzester Drehweg · danach Stillstand"
             elif cue == 100:
@@ -162,14 +166,14 @@ class Stage(QWidget):
             elif cue == 101:
                 line = "Pause"
             else:
-                line = f"Kurs zur Startrichtung   {name(cue)}"
+                line = Message("Kurs zur Startrichtung   {}", name(cue))
             text(QRectF(left, top + 34, width, 26), line, 15)
             if c:
                 now = self.packet.get("heading")
                 diff = sync.delta(self.goal, now) if now is not None else None
                 text(
                     QRectF(left, top + 68, width, 46),
-                    f"Restwinkel {diff:+.1f}°"
+                    Message("Restwinkel {}°", format(diff, "+.1f"))
                     if diff is not None
                     else "Warte auf Kurs",
                     22,
@@ -193,11 +197,14 @@ class Stage(QWidget):
                 2,
                 2,
             )
-            info = "Zeitlimit" if c else f"Takt {idx + 1} / {len(s)}"
+            info = "Zeitlimit" if c else Message("Takt {} / {}", idx + 1, len(s))
             text(
                 QRectF(left, top + 144, width, 30),
-                f"{info}    ·    {max(0, self.elapsed) / 1000:.1f} / {dur / 1000:.1f} s".replace(
-                    ".", ","
+                Message(
+                    "{}    ·    {} / {} s",
+                    info,
+                    Reading(format(max(0, self.elapsed) / 1000, ".1f")),
+                    Reading(format(dur / 1000, ".1f")),
                 ),
                 13,
                 "#abc4d6",
@@ -205,7 +212,7 @@ class Stage(QWidget):
             return
         text(
             QRectF(left, top, width, 28),
-            f"{NAMES[self.index]}    ·    {round(60000 / s.period)} BPM",
+            Message("{}    ·    {} BPM", NAMES[self.index], round(60000 / s.period)),
             19,
             color,
         )
@@ -225,7 +232,7 @@ class Stage(QWidget):
         )
         part = idx // 8
         line = (
-            f"{SECTIONS[self.index][part]}    ·    {title}"
+            Message("{}    ·    {}", SECTIONS[self.index][part], title)
             if self.running
             else CAPTIONS[self.index]
         )
@@ -253,11 +260,18 @@ class Stage(QWidget):
         p.drawRoundedRect(
             QRectF(left, top + 131, width * min(1, self.elapsed / s.duration), 5), 2, 2
         )
-        info = f"Schlag {idx + 1} / {s.count}" if self.running else f"{s.count} Schläge"
+        info = (
+            Message("Schlag {} / {}", idx + 1, s.count)
+            if self.running
+            else Message("{} Schläge", s.count)
+        )
         text(
             QRectF(left, top + 144, width, 30),
-            f"{info}    ·    {self.elapsed / 1000:.1f} / {s.duration / 1000:.1f} s".replace(
-                ".", ","
+            Message(
+                "{}    ·    {} / {} s",
+                info,
+                Reading(format(self.elapsed / 1000, ".1f")),
+                Reading(format(s.duration / 1000, ".1f")),
             ),
             13,
             "#abc4d6",
@@ -302,7 +316,10 @@ class DanceWidget(QWidget):
         cards = QHBoxLayout()
         self.buttons = []
         for i, name in enumerate(NAMES[:5]):
-            b = QPushButton((f"{i + 1}   " if i < 3 else "") + f"{name}\n{CAPTIONS[i]}")
+            b = Button(
+                (Message("{}   ", i + 1) if i < 3 else "")
+                + Message("{}\n{}", name, CAPTIONS[i])
+            )
             b.setCheckable(True)
             b.setMinimumHeight(62)
             b.setStyleSheet(
@@ -333,12 +350,14 @@ class DanceWidget(QWidget):
         self.slow = button("Sanft · 68 %", self.profile)
         self.slow.setCheckable(True)
         self.slow.setChecked(True)
-        self.slow.setToolTip(
-            "Nur für die beiden langen Stücke und den Zielkurs. Zum Vergleich ausschalten."
+        tooltip(
+            self.slow,
+            "Nur für die beiden langen Stücke und den Zielkurs. Zum Vergleich ausschalten.",
         )
         line.addWidget(self.slow)
         self.actual = label("Ist  —    ·    Soll  —", "#bde2eb", 14, True)
         line.addStretch()
+        self.actual.setWordWrap(False)
         line.addWidget(self.actual)
         root.addLayout(line)
         self.stage = Stage()
@@ -353,14 +372,16 @@ class DanceWidget(QWidget):
         controls = QHBoxLayout()
         self.preview = button("Vorschau am Mac", self.play_preview)
         self.start_robot = button("Am Proxi starten", self.live_start, True)
-        self.start_robot.setToolTip(
-            "Nach der Bestätigung bewegt sich der echte Proxi. Zum Abbruch B am micro:bit oder Menü auf der Xbox drücken."
+        tooltip(
+            self.start_robot,
+            "Nach der Bestätigung bewegt sich der echte Proxi. Zum Abbruch B am micro:bit oder Menü auf der Xbox drücken.",
         )
         self.motor_mix = button("Motorgeräusche an", self.mix_changed)
         self.motor_mix.setCheckable(True)
         self.motor_mix.setChecked(True)
-        self.motor_mix.setToolTip(
-            "Nur für die lokale Vorschau. Aufnahmen vom aufgebockten Proxi."
+        tooltip(
+            self.motor_mix,
+            "Nur für die lokale Vorschau. Aufnahmen vom aufgebockten Proxi.",
         )
         self.simulate = button("Virtuell starten", self.virtual_start)
         self.stop = button("Tanz stoppen", self.halt)
@@ -580,7 +601,7 @@ class DanceWidget(QWidget):
             target = p.get("target_heading")
             current = "—" if p.get("heading_stale") else f"{p['heading']:.1f}°"
             aim = "—" if target is None else f"{target:.1f}°"
-            self.actual.setText(f"Ist  {current}    ·    Soll  {aim}")
+            self.actual.setText(Message("Ist  {}    ·    Soll  {}", current, aim))
 
     def ready(self):
         return bool(
@@ -602,9 +623,9 @@ class DanceWidget(QWidget):
                 self.summary.setText(
                     summary + ("  ·  CSV in messungen/tanz" if self.saved else "")
                 )
-                self.summary.setToolTip(str(self.saved or ""))
+                tooltip(self.summary, str(self.saved or ""))
             except OSError as e:
-                self.summary.setText(f"Speichern fehlgeschlagen · {e}")
+                self.summary.setText(Message("Speichern fehlgeschlagen · {}", e))
             self.summary.show()
             self.take = None
 
@@ -698,7 +719,9 @@ class DanceWidget(QWidget):
             )
         if virtual and state in (4, 8):
             detail = "Zu wenig Platz · im Simulator „Freie Fläche“ wählen."
-        self.info.setText(("Simulator · " if virtual else "Proxi · ") + detail)
+        self.info.setText(
+            Message("{} · {}", "Simulator" if virtual else "Proxi", detail)
+        )
         self.controls()
         self.draw()
 
@@ -799,7 +822,7 @@ class DanceWidget(QWidget):
         elif self.take:
             detail = "CSV-Aufnahme läuft · Bei einem Tabwechsel stoppt der Proxi."
             if self.take.virtual and self.music.started:
-                detail += f"    Player {self.music.offset:+.0f} ms"
+                detail += Message("    Player {} ms", format(self.music.offset, "+.0f"))
         elif (
             getattr(self.rx, "virtual", False)
             and self.music.failed()
@@ -837,7 +860,7 @@ class DanceWidget(QWidget):
                 return
             score = audio.scores()[self.index]
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-            self.hint.setText(f"Vorschau nicht verfügbar · {exc}")
+            self.hint.setText(Message("Vorschau nicht verfügbar · {}", exc))
             return
         active = self.previewing or (self.state == 1 and self.supported)
         elapsed = 0
@@ -890,7 +913,7 @@ class DanceWidget(QWidget):
             if not path.exists():
                 audio.write_dance(path, self.index, motors=motors)
         except (ValueError, RuntimeError, subprocess.SubprocessError, OSError) as exc:
-            self.info.setText(f"Vorschau fehlgeschlagen · {exc}")
+            self.info.setText(Message("Vorschau fehlgeschlagen · {}", exc))
             return
         self.previewing = True
         self.origin = time.monotonic()

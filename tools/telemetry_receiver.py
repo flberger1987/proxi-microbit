@@ -322,6 +322,7 @@ async def run_console(address: str | None = None, log_file: str | None = None):
 def run_gui(address: str | None = None, demo=False, mag_demo=False, fft_demo=False, radar_demo=False, virtual=None):
     """Run in GUI mode."""
     try:
+        from PyQt6.QtCore import QSettings
         from PyQt6.QtWidgets import QApplication
         import qasync
     except ImportError:
@@ -344,7 +345,7 @@ def run_gui(address: str | None = None, demo=False, mag_demo=False, fft_demo=Fal
     receiver = BLEReceiver(address)
 
     # Create dashboard
-    dashboard = TelemetryDashboard(receiver)
+    dashboard = TelemetryDashboard(receiver, settings=QSettings("ProxiMicro", "Telemetry"))
     dashboard.show()
 
     # Start BLE connection in background

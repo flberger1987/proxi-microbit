@@ -2,24 +2,25 @@
 Log Analysis Widget - Analyze recorded telemetry CSV files.
 """
 
-import os
 from pathlib import Path
-from datetime import datetime
-
-import numpy as np
-import pandas as pd
-
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QPushButton,
-    QLabel, QFileDialog, QGroupBox, QTextEdit, QSplitter
-)
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont
 
 import matplotlib
+import pandas as pd
+from display_text import Message, joined
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QSplitter,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
 
+from ..i18n import Button, Combo, Group, Label, tr
 
 # Hacker Green accent
 ACCENT_GREEN = '#00ff41'
@@ -51,6 +52,7 @@ class LogAnalysisWidget(QWidget):
         super().__init__(parent)
         self.df = None
         self.current_file = None
+        self._error = None
         self._setup_ui()
 
     def _setup_ui(self):
@@ -85,7 +87,7 @@ class LogAnalysisWidget(QWidget):
         stats_layout = QVBoxLayout(stats_widget)
         stats_layout.setContentsMargins(5, 5, 5, 5)
 
-        stats_group = QGroupBox("Statistics")
+        stats_group = Group("Statistics")
         stats_group_layout = QVBoxLayout(stats_group)
         self.stats_text = QTextEdit()
         self.stats_text.setReadOnly(True)
@@ -114,8 +116,8 @@ class LogAnalysisWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         # Recent files dropdown
-        layout.addWidget(QLabel("Log File:"))
-        self.file_combo = QComboBox()
+        layout.addWidget(Label("Log File:"))
+        self.file_combo = Combo()
         self.file_combo.setMinimumWidth(400)
         self.file_combo.setStyleSheet("""
             QComboBox {
@@ -138,7 +140,7 @@ class LogAnalysisWidget(QWidget):
         layout.addWidget(self.file_combo)
 
         # Browse button
-        browse_btn = QPushButton("Browse...")
+        browse_btn = Button("Browse...")
         browse_btn.setStyleSheet("""
             QPushButton {
                 background-color: #3c3c3c;
@@ -155,7 +157,7 @@ class LogAnalysisWidget(QWidget):
         layout.addWidget(browse_btn)
 
         # Refresh button
-        refresh_btn = QPushButton("↻ Refresh")
+        refresh_btn = Button("↻ Refresh")
         refresh_btn.setStyleSheet("""
             QPushButton {
                 background-color: #3c3c3c;
@@ -174,7 +176,7 @@ class LogAnalysisWidget(QWidget):
         layout.addStretch()
 
         # Export button
-        self.export_btn = QPushButton("📷 Export PNG")
+        self.export_btn = Button("📷 Export PNG")
         self.export_btn.setEnabled(False)
         self.export_btn.setStyleSheet("""
             QPushButton {
@@ -207,8 +209,7 @@ class LogAnalysisWidget(QWidget):
         search_paths = [
             Path.cwd(),
             Path(__file__).parent.parent.parent,  # tools/
-            Path.home() / "ProxiMicro",
-            Path.home() / "ProxiMicro" / "tools",
+            Path(__file__).resolve().parents[3],  # repository root
         ]
 
         found_files = set()
@@ -231,9 +232,9 @@ class LogAnalysisWidget(QWidget):
         """Open file browser to select a log file."""
         filename, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Telemetry Log",
+            tr(self, "Select Telemetry Log"),
             str(Path.cwd()),
-            "CSV Files (*.csv);;All Files (*)"
+            tr(self, "CSV Files (*.csv);;All Files (*)")
         )
         if filename:
             self._load_and_analyze(filename)
@@ -270,11 +271,21 @@ class LogAnalysisWidget(QWidget):
             with matplotlib.rc_context(DARK_STYLE):
                 self._update_plots()
             self._update_statistics()
+            self._error = None
             self.export_btn.setEnabled(True)
 
         except Exception as e:
-            self.stats_text.setText(f"Error loading file:\n{str(e)}")
+            self._error = Message("Error loading file:\n{}", e)
+            self.stats_text.setPlainText(tr(self, self._error))
             self.export_btn.setEnabled(False)
+
+    def translate_log(self):
+        if self._error:
+            self.stats_text.setPlainText(tr(self, self._error))
+        elif self.df is not None:
+            with matplotlib.rc_context(DARK_STYLE):
+                self._update_plots()
+            self._update_statistics()
 
     def _update_plots(self):
         """Update the matplotlib plots."""
@@ -303,7 +314,7 @@ class LogAnalysisWidget(QWidget):
 
         # Title
         filename = self.current_file.name if self.current_file else "Unknown"
-        self.figure.suptitle(f"Telemetry Analysis: {filename}{title_suffix}",
+        self.figure.suptitle(tr(self, Message("Telemetry Analysis: {}{}", filename, title_suffix)),
                            fontsize=11, color=ACCENT_GREEN)
 
         # Helper to style axes
@@ -317,13 +328,13 @@ class LogAnalysisWidget(QWidget):
 
         # Plot 1: Heading vs Target
         ax1 = axes[0]
-        ax1.plot(time, autonav['heading'], '#00ff41', label='Heading', linewidth=1)
+        ax1.plot(time, autonav['heading'], '#00ff41', label=tr(self, 'Heading'), linewidth=1)
         if 'target_heading' in autonav.columns:
             valid_target = autonav[autonav['target_heading'] >= 0]
             if len(valid_target) > 0:
                 ax1.plot(valid_target['time_s'], valid_target['target_heading'],
-                        '#ff6666', linestyle='--', label='Target', linewidth=1)
-        ax1.set_ylabel('Heading (°)')
+                        '#ff6666', linestyle='--', label=tr(self, 'Target'), linewidth=1)
+        ax1.set_ylabel(tr(self, 'Heading (°)'))
         ax1.legend(loc='upper right', fontsize=8, facecolor='#1a1a1a', edgecolor='#888888', labelcolor='#cccccc')
         ax1.grid(True, alpha=0.3)
         style_ax(ax1)
@@ -346,28 +357,28 @@ class LogAnalysisWidget(QWidget):
                         transform=ax2.transAxes, fontsize=9, color='#cccccc',
                         verticalalignment='top',
                         bbox=dict(boxstyle='round', facecolor='#3c3c3c', edgecolor='#888888'))
-        ax2.set_ylabel('Error (°)')
+        ax2.set_ylabel(tr(self, 'Error (°)'))
         ax2.set_ylim(-15, 15)
         ax2.grid(True, alpha=0.3)
         style_ax(ax2)
 
         # Plot 3: Motor Angular + Yaw Rate
         ax3 = axes[2]
-        ax3.plot(time, autonav['motor_angular'], '#00cc66', linewidth=1, label='Motor Angular %')
-        ax3.plot(time, autonav['yaw_rate'], '#00ff41', linewidth=0.8, alpha=0.7, label='Yaw Rate °/s')
+        ax3.plot(time, autonav['motor_angular'], '#00cc66', linewidth=1, label=tr(self, 'Motor Angular %'))
+        ax3.plot(time, autonav['yaw_rate'], '#00ff41', linewidth=0.8, alpha=0.7, label=tr(self, 'Yaw Rate °/s'))
         ax3.axhline(0, color='#ff6666', linestyle='--', linewidth=0.5)
-        ax3.set_ylabel('Motor % / Rate')
+        ax3.set_ylabel(tr(self, 'Motor % / Rate'))
         ax3.legend(loc='upper right', fontsize=8, facecolor='#1a1a1a', edgecolor='#888888', labelcolor='#cccccc')
         ax3.grid(True, alpha=0.3)
         style_ax(ax3)
 
         # Plot 4: Roll/Pitch (Tilt)
         ax4 = axes[3]
-        ax4.plot(time, autonav['roll'], '#ff6666', linewidth=1, alpha=0.8, label='Roll')
-        ax4.plot(time, autonav['pitch'], '#00ff41', linewidth=1, alpha=0.8, label='Pitch')
+        ax4.plot(time, autonav['roll'], '#ff6666', linewidth=1, alpha=0.8, label=tr(self, 'Roll'))
+        ax4.plot(time, autonav['pitch'], '#00ff41', linewidth=1, alpha=0.8, label=tr(self, 'Pitch'))
         ax4.axhline(0, color='#888888', linestyle='--', linewidth=0.5)
-        ax4.set_ylabel('Tilt (°)')
-        ax4.set_xlabel('Time (s)')
+        ax4.set_ylabel(tr(self, 'Tilt (°)'))
+        ax4.set_xlabel(tr(self, 'Time (s)'))
         ax4.legend(loc='upper right', fontsize=8, facecolor='#1a1a1a', edgecolor='#888888', labelcolor='#cccccc')
         ax4.grid(True, alpha=0.3)
         style_ax(ax4)
@@ -386,22 +397,22 @@ class LogAnalysisWidget(QWidget):
 
         stats = []
         stats.append(f"{'='*40}")
-        stats.append(f"FILE: {self.current_file.name if self.current_file else 'Unknown'}")
+        stats.append(Message("FILE: {}", self.current_file.name if self.current_file else 'Unknown'))
         stats.append(f"{'='*40}")
-        stats.append(f"")
-        stats.append(f"Duration:     {df['time_s'].max():.1f}s")
-        stats.append(f"Samples:      {len(df)}")
-        stats.append(f"Sample Rate:  {(len(df)-1) / max(df['time_s'].max(), .001):.1f} Hz")
-        stats.append(f"")
+        stats.append("")
+        stats.append(Message("Duration:     {}s", format(df['time_s'].max(), ".1f")))
+        stats.append(Message("Samples:      {}", len(df)))
+        stats.append(Message("Sample Rate:  {} Hz", format((len(df)-1) / max(df['time_s'].max(), .001), ".1f")))
+        stats.append("")
         stats.append(f"{'─'*40}")
-        stats.append(f"AUTONOMOUS MODE")
+        stats.append("AUTONOMOUS MODE")
         stats.append(f"{'─'*40}")
-        stats.append(f"Total:        {len(autonav)} ({100*len(autonav)/max(len(df),1):.1f}%)")
-        stats.append(f"  HEADING_HOLD: {len(heading_hold)}")
-        stats.append(f"  TURNING:      {len(turning)}")
+        stats.append(Message("Total:        {} ({}%)", len(autonav), format(100*len(autonav)/max(len(df),1), ".1f")))
+        stats.append(Message("  HEADING_HOLD: {}", len(heading_hold)))
+        stats.append(Message("  TURNING:      {}", len(turning)))
 
         for name in ("CHECKING","SCANNING","SETTLING","VERIFYING","PROBING","BLOCKED","SURVEYED"):
-            stats.append(f"  {name}: {(df['nav_state']==name).sum()}")
+            stats.append(Message("  {}: {}", name, (df['nav_state']==name).sum()))
         if len(heading_hold) > 10:
             # Compute heading error
             valid = heading_hold[(heading_hold['target_heading'] >= 0) & heading_hold['heading'].notna()]
@@ -409,36 +420,36 @@ class LogAnalysisWidget(QWidget):
                 heading_error = valid['heading'] - valid['target_heading']
                 heading_error = (heading_error + 180) % 360 - 180
 
-                stats.append(f"")
+                stats.append("")
                 stats.append(f"{'─'*40}")
-                stats.append(f"HEADING HOLD PERFORMANCE")
+                stats.append("HEADING HOLD PERFORMANCE")
                 stats.append(f"{'─'*40}")
-                stats.append(f"Error Mean:   {heading_error.mean():+.2f}°")
-                stats.append(f"Error Std:    {heading_error.std():.2f}°")
-                stats.append(f"Error Max:    {heading_error.abs().max():.2f}°")
+                stats.append(Message("Error Mean:   {}°", format(heading_error.mean(), "+.2f")))
+                stats.append(Message("Error Std:    {}°", format(heading_error.std(), ".2f")))
+                stats.append(Message("Error Max:    {}°", format(heading_error.abs().max(), ".2f")))
 
-            stats.append(f"")
+            stats.append("")
             stats.append(f"{'─'*40}")
-            stats.append(f"TILT DURING WALKING")
+            stats.append("TILT DURING WALKING")
             stats.append(f"{'─'*40}")
-            stats.append(f"Roll:   {heading_hold['roll'].mean():.1f}° ± {heading_hold['roll'].std():.1f}°")
-            stats.append(f"Pitch:  {heading_hold['pitch'].mean():.1f}° ± {heading_hold['pitch'].std():.1f}°")
+            stats.append(Message("Roll:   {}° ± {}°", format(heading_hold['roll'].mean(), ".1f"), format(heading_hold['roll'].std(), ".1f")))
+            stats.append(Message("Pitch:  {}° ± {}°", format(heading_hold['pitch'].mean(), ".1f"), format(heading_hold['pitch'].std(), ".1f")))
 
-            stats.append(f"")
+            stats.append("")
             stats.append(f"{'─'*40}")
-            stats.append(f"YAW RATE")
+            stats.append("YAW RATE")
             stats.append(f"{'─'*40}")
-            stats.append(f"Mean:   {heading_hold['yaw_rate'].mean():.2f}°/s")
-            stats.append(f"Std:    {heading_hold['yaw_rate'].std():.2f}°/s")
+            stats.append(Message("Mean:   {}°/s", format(heading_hold['yaw_rate'].mean(), ".2f")))
+            stats.append(Message("Std:    {}°/s", format(heading_hold['yaw_rate'].std(), ".2f")))
 
-            stats.append(f"")
+            stats.append("")
             stats.append(f"{'─'*40}")
-            stats.append(f"MOTOR ANGULAR OUTPUT")
+            stats.append("MOTOR ANGULAR OUTPUT")
             stats.append(f"{'─'*40}")
-            stats.append(f"Mean:   {heading_hold['motor_angular'].mean():.1f}%")
-            stats.append(f"Std:    {heading_hold['motor_angular'].std():.1f}%")
+            stats.append(Message("Mean:   {}%", format(heading_hold['motor_angular'].mean(), ".1f")))
+            stats.append(Message("Std:    {}%", format(heading_hold['motor_angular'].std(), ".1f")))
 
-        self.stats_text.setText("\n".join(stats))
+        self.stats_text.setPlainText(tr(self, joined("\n", stats)))
 
     def _on_export(self):
         """Export the current plot to PNG."""
@@ -451,9 +462,9 @@ class LogAnalysisWidget(QWidget):
 
         filename, _ = QFileDialog.getSaveFileName(
             self,
-            "Export Analysis",
+            tr(self, "Export Analysis"),
             str(default_path),
-            "PNG Images (*.png);;All Files (*)"
+            tr(self, "PNG Images (*.png);;All Files (*)")
         )
 
         if filename:
