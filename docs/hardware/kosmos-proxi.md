@@ -1,284 +1,165 @@
-# Kosmos Proxi · Sensoren und Messplan
+# Hardware, sensors and calibration
 
-Der Proxi 620585 ist ein Hexapod mit einem Geh- und einem Drehmotor. Die Zuordnung stammt aus den Messnotizen des Projekts. Das [micro:bit-Hardwareverzeichnis](https://tech.microbit.org/hardware/i2c/?board-version=v2) nennt mehrere mögliche Sensorbestückungen. Die hier gebaute Firmware setzt den ST LSM303AGR auf dem internen I²C-Bus voraus.
+The KOSMOS Proxi 620585 uses a walking motor and a turning motor. Both motors are fixed relative to the sensor board. The feet and chassis move. The firmware targets a micro:bit V2 fitted with an ST LSM303AGR on the internal I²C bus. Check the [micro:bit hardware list](https://tech.microbit.org/hardware/i2c/?board-version=v2) if your board has a different sensor.
 
-| Funktion | Anschluss |
-|---|---|
-| Gehen vorwärts / rückwärts | P13 / P14, GPIO P0.17 / P0.01 |
-| Drehen links / rechts | P15 / P16, GPIO P0.13 / P1.02 |
-| IR links / rechts | P0 / P1, AIN0 / AIN1 |
-| Beide IR-Sender | P12, aktiv HIGH |
-| Beschleunigung / Magnetfeld | I²C 0x19 / 0x1E |
+| Function | micro:bit connector | SoC or bus |
+|---|---|---|
+| Walk forward / reverse | P13 / P14 | P0.17 / P0.01 |
+| Turn left / right | P15 / P16 | P0.13 / P1.02 |
+| Left / right IR | P0 / P1 | AIN0 / AIN1 |
+| Both IR emitters | P12 | Active high, shared |
+| Accelerometer / magnetometer | Internal I²C | 0x19 / 0x1E |
 
-## Was über die IR-LEDs bekannt ist
+Use the [dashboard](../../README.md) with **English** selected to match the controls in this guide. A change of display language preserves the active sensor mode. File paths and protocol fields retain their original names.
 
-Die [KOSMOS-Anleitung, S. 38](https://fragkosmos.zendesk.com/hc/de/article_attachments/21353967189404#page=38) beschreibt die Sensorposition unter dem Visier. Die [Herstellerhinweise](https://www.kosmos.de/pages/zusatzcontent_exkaesten/kosmos-proxi-weitere-produktinformationen) nennen direkte Sonne und starkes Kunstlicht als Störquellen. In diesen Quellen fehlen Bauteilnummer, Wellenlänge, Abstrahlwinkel, Strom, Pulsgrenzen und Empfängerkennlinie. Die Firmware setzt deshalb weder 850 noch 940 nm voraus. LED-Treiber und Beschaltung bleiben unverändert.
+## Infrared measurements
 
-Der Empfänger sieht Umgebungslicht und eine von Ziel, Winkel und Entfernung abhängige Reflexion. Eine Messung auf weißem Karton beschreibt die **gesamte** optische Strecke inklusive Visier, LEDs, Empfänger und Verstärker. Aus diesem Versuch allein lässt sich keine LED-Wellenlänge bestimmen. Eine zuverlässige Zuordnung erfordert eine Stückliste, eine identifizierbare Bauteilmarkierung oder eine spektrale Messung.
+The [KOSMOS manual, page 38](https://fragkosmos.zendesk.com/hc/de/article_attachments/21353967189404#page=38) locates the sensors under the visor. [KOSMOS product notes](https://www.kosmos.de/pages/zusatzcontent_exkaesten/kosmos-proxi-weitere-produktinformationen) identify strong artificial lighting and direct sunlight as sources of interference. Neither source identifies an emitter part number, wavelength, beam angle, current limit or receiver transfer function. The firmware assumes no specific wavelength. The stock driver and optics remain unchanged.
 
-## Automatische ADC-Bereichswahl
+A card measurement covers the entire optical path. Visor reflections, target material, surface angle, ambient light and the receiver all influence the result. A larger electrical input range does not imply a longer reliable optical range.
 
-Der [nRF52833-SAADC](https://docs.nordicsemi.com/r/bundle/ps_nrf52833/page/saadc.html) hat hier 12 Bit und eine interne 0,6-V-Referenz. Die nominelle Spanne entspricht 0,6 V geteilt durch die Verstärkung. Sie sagt nichts über die zulässige Spannung am Pin aus. Die Versorgung und das analoge Frontend begrenzen den nutzbaren Bereich.
+### ADC and ambient subtraction
 
-| Verstärkung | Nominaler Endwert | Schrittweite |
+Each receiver measures the emitter-off level, the emitter-on level and the off level again. Reflection is `on − (off₁ + off₂) / 2`. This reduces slowly varying ambient light. Rapid flicker, direct sunlight and clipping in the receiver can still affect the estimate. P12 switches both emitters together, so the two receiver readings cannot separate the individual emitters.
+
+The [nRF52833 SAADC](https://docs.nordicsemi.com/r/bundle/ps_nrf52833/page/saadc.html) uses 12-bit conversion and a 0.6 V reference. Nominal full scale is the reference divided by gain. Pin and circuit limits still apply.
+
+| Gain | Nominal full scale | mV per count |
 |---|---:|---:|
-| 4 | 150 mV | 0,037 mV |
-| 2 | 300 mV | 0,073 mV |
-| 1 | 600 mV | 0,146 mV |
-| 1/2 | 1.200 mV | 0,293 mV |
-| 1/4 | 2.400 mV | 0,586 mV |
-| 1/6 | 3.600 mV | 0,879 mV |
+| 4 | 150 mV | 0.037 |
+| 2 | 300 mV | 0.073 |
+| 1 | 600 mV | 0.146 |
+| 1/2 | 1,200 mV | 0.293 |
+| 1/4 | 2,400 mV | 0.586 |
+| 1/6 | 3,600 mV | 0.879 |
 
-Bei jeder Messung liest Proxi pro Kanal **aus → an → aus**. Die Differenz ist `an − (aus1 + aus2) / 2`. Gleiche Wartezeiten von 200 µs und dieselbe Lesereihenfolge reduzieren den Einfluss langsamer Änderungen der Beleuchtung. Schnelles Flimmern kann übrig bleiben. Vierfaches Oversampling bei 40 µs Erfassungszeit verkürzt die Abstände gegenüber den früheren 16 Einzelwandlungen. Die Rauschzunahme ist am Gerät zu prüfen.
+Each receiver has its own gain. A triplet reaching 3,900 counts triggers a wider range when available and a complete retry. A clipped value can skip one range. Six consecutive readings with adequate headroom allow a return to a narrower range. Each triplet is converted using the same gain. Normal sampling uses 4× oversampling and a 40 µs acquisition time.
 
-Beide Kanäle können verschiedene Verstärkungen nutzen. Ab 3.900 Counts wechselt der betroffene Kanal in einen größeren Bereich. Beide Sensoren werden erneut vollständig gelesen. Nach sechs Messungen mit genügend Reserve wird die Empfindlichkeit wieder erhöht. Die Umrechnung erfolgt für alle drei Teilmessungen mit derselben Verstärkung. Bei Sättigung auch im größten Bereich oder Lesefehlern gibt es kein neues gültiges Distanzpaar.
+The factory table normalizes levels to 4× gain and clips at 4,095 counts. The inherited points are 100, 350, 1,050, 3,000 and 4,000 counts for 550, 350, 250, 180 and 100 mm. Startup bias estimation accepts only small reflections below 100 normalized counts. Keep the front clear during startup. Factory distances are provisional. A maximum reading can mean a poor reflection, and a minimum reading may hide an even closer target.
 
-Für die alte Distanzkurve wird die Differenz auf 4× zurückgerechnet und auf 4.095 begrenzt. Die Rohdiagnose liefert zusätzlich die unbeschnittenen ADC-Teilwerte und die jeweilige Bereichsnummer. Der Startabgleich übernimmt nur kleine Reflexionen unter 100 normierten Counts. Danach folgen Tiefpass, Bias-Abzug, lineare Interpolation und ein 1D-Kalman-Filter.
+### Choose a live mode
 
-| Übernommene Stützpunkte, noch nicht nachgemessen | 100 | 350 | 1.050 | 3.000 | 4.000 |
-|---|---:|---:|---:|---:|---:|
-| Entfernung in mm | 550 | 350 | 250 | 180 | 100 |
+Start normally. In **Live** or **IR · P12 → Live signal**, choose a mode with the robot stationary and other measurements stopped. Wait for device confirmation. Both views show the reflection in mV and the filtered distance from the active curves in cm. A star marks the limit of the current curve. A dash means no usable distance. Changing modes clears old live samples and selects the corresponding profile.
 
-Werte an den Grenzen sind abgeschnitten. Eine Anzeige von 550 mm kann ebenso eine zu geringe Reflexion bedeuten. 100 mm kann ein noch näheres Objekt bedeuten. Die größere ADC-Spanne belegt keine größere optische Reichweite.
-
-## IR-Kalibrierung und Modulation
-
-**Freie Messpunkte und nachträglicher Fit.** Unter **IR · P12 → Live-Signal** den tatsächlichen Abstand ab Visier in cm eingeben. **Pegel speichern** sichert je Klick genau das jüngste Messpaar. Der nächste Klick wird mit dem nächsten frischen Messpaar möglich. Es gibt keine Mindestamplitude und keinen vorgeschriebenen letzten Abstand. Kleine, negative und hohe Reflexionen bleiben erhalten. Die Datei enthält Uhrzeit, Gerätezeit, Modus, Abstand, links und rechts den vorzeichenbehafteten Reflexionspegel in mV sowie Gültigkeit, ADC-Bereich, die drei Aus–Ein–Aus-Rohwerte, Umgebungslicht und Drift. Die Schaltfläche **Leerwert merken** ändert allein die zusätzliche Δ-Anzeige.
-
-Jeder Modus erhält eine eigene CSV unter `messungen/ir/`. **Laden** öffnet eine gespeicherte Messreihe. **Neue Reihe** lässt die bisherige CSV unverändert. **Kurve anpassen** benötigt pro Seite mindestens zwei verschiedene gültige Abstände. Die App fasst Wiederholungen pro Abstand mit dem Median zusammen und passt die Kurve separat für links und rechts an. Eine fallende isotone Regression glättet widersprüchliche Nachbarpunkte, die stückweise kubische Hermite-Interpolation (PCHIP) verbindet die Stützstellen ohne Extrapolation. Ungültige oder abgeschnittene ADC-Werte bleiben in der CSV und werden für den Fit ausgelassen. Eine reine Auswertung ändert weder die CSV noch das aktive Profil.
-
-### Freien Fit übernehmen
-
-1. Im Reiter **IR · P12 → Live-Signal** mit **Laden** eine CSV öffnen oder mit **Kurve anpassen** die zuvor gespeicherten Werte anzeigen. Die Tabelle erfordert auf jeder Seite mindestens vier gültige, unterschiedliche Abstände. Beide Kurven müssen den Bereich von 10 bis mindestens 40 cm abdecken. Größere Lücken insbesondere bei 25 cm mit zusätzlichen Messpunkten und unabhängigen Gegenproben prüfen.
-2. **Auf Proxi testen** sendet beide Kurven in einer Nachricht und aktiviert den zugehörigen Pulsmodus. Die Firmware prüft Modus, Grenzen, fallende Werte und Prüfsumme, bevor sie beide Seiten gleichzeitig übernimmt. Während der Fahrt oder anderer Messungen bleiben Änderungen gesperrt. Die Anzeige **Im RAM** gilt bis zum Neustart.
-3. An Abständen zwischen den ursprünglichen Punkten nachmessen. **Dauerhaft speichern** schreibt den aktuellen Stand der IR-Profile einschließlich des gewählten Modus in den Gerätespeicher. Die Firmware vergleicht den zurückgelesenen Datensatz mit der Vorlage. Unter **Geräteprofil · 10–55 cm** lassen sich mit **Werkskurve testen** und **Auf Proxi speichern** die eigenen Kurven des aktiven Modus entfernen.
-4. Eine andere Pulszahl oder Wartezeit wählt eine andere Kennlinie. Ohne eigenes Profil gilt die Werkskurve. Jeder Fit ist an die Oberfläche und Beleuchtung der Messreihe gebunden.
-
-**Technik.** Build 34 bildet je Sensor 17 gleichmäßig verteilte Abstände ab 100 mm bis zum letzten gemeinsamen Messpunkt, höchstens 550 mm, auf die angepasste Reflexion ab. Beide Endpunkte sind enthalten. Die Tabelle speichert die Differenz aus Ein- und gemittelter Aus-Phase in Schritten zu 0,125 mV. Die Firmware rechnet vor der bisherigen 150-mV-Begrenzung mit der tatsächlichen ADC-Verstärkung. Die Entfernungsberechnung interpoliert im passenden Intervall linear und endet an den gemessenen Grenzen. Die gefilterte Entfernung und der schnelle Stoppweg verwenden dieselbe Tabelle. Am oberen Anschlag drosselt die Navigation die Geschwindigkeit wie bei einem schwachen Echo. Die Radaransicht hat weiterhin eine feste Skala bis 55 cm.
-
-**Übertragung.** `IRFIT?` meldet Modus, Grenzen in mm, CRC32 und Änderungsstatus. `IRFIT:` überträgt den Modus und die beiden Tabellen im RAM. `IRKEEP:` prüft Modus und Prüfsumme erneut vor dem Speichern. Der CRC32-Wert basiert auf einem Byte Modus, zwei 16-Bit-Grenzen und 34 16-Bit-Pegeln in Little-Endian-Reihenfolge. Ältere Sechspunktprofile werden beim Laden übernommen, falls noch kein neuer Datensatz vorliegt.
-
-**Direkt vergleichen.** Unter **Live** und **IR · P12 → Live-Signal** stehen dieselben vier Tasten zur Verfügung. Grün zeigt den vom Gerät bestätigten Modus. Der Wechsel löscht die vorigen Punkte im Live-Diagramm und setzt keine Kennlinie zurück. Noch unvollständige Kalibrierreihen bleiben je Modus bis zum Ende der Verbindung im Dashboard. Ein aktiver Messpunkt muss vor einem Wechsel beendet werden.
-
-Bei freier Sicht warten, bis fünf gültige Messpaare vorliegen. **Leerwert merken** übernimmt deren Median je Empfänger für den aktiven Modus. Die mV-Anzeige zeigt die Reflexion nach Abzug der umgebenden Aus-Phasen. Δ gibt zusätzlich die Differenz zum gemerkten Leerwert an. Die Referenz beeinflusst allein die Anzeige. Eine hohe Grundreflexion kann mit einem kleinen zusätzlichen Zielecho einhergehen. Für einen fairen Vergleich dieselbe Karte, Position und Beleuchtung verwenden. Bei starkem Echo kann der dynamische ADC-Bereich über 150 mV liegen. Die Werkskurve und ältere Sechspunktprofile begrenzen den normierten Wert auf 4095 Schritte bei 150 mV. Übertragene freie Fits nutzen den vollen ADC-Bereich.
-
-**Normalbetrieb.** Im Dashboard unter **IR · P12 → Geräteprofil · 10–55 cm** das Messverfahren auswählen und auf **Verfahren aktivieren** klicken. Die Anzeige nennt den vom Gerät bestätigten Modus und zeigt an, ob die aktuelle Fassung nur im RAM liegt. Proxi muss stillstehen, die Automatik und andere Kalibrierungen müssen aus sein. Die Steuerung während der Messung in Ruhe lassen.
-
-| Verfahren | Ablauf der gemeinsamen Sender an P12 |
+| Mode | Emitter sequence |
 |---|---|
-| Einzelpuls · 200 µs | Aus, ein, aus. Je 200 µs warten, dann links und rechts lesen. Startwert. |
-| Einzelpuls · 800 µs | Dieselbe Folge mit längerer Wartezeit. |
-| Vier Pulse · 200 µs | Neun abwechselnde Phasen, beginnend und endend mit ausgeschalteten Sendern. Vier Einzelreflexionen mitteln. |
-| Vier Pulse · 800 µs | Vierfachmessung mit verlängerter Wartezeit. |
+| 1 × 200 µs | Off, on, off with 200 µs per phase. Factory default |
+| 1 × 800 µs | Same triplet with 800 µs per phase |
+| 4 × 200 µs | Nine alternating phases starting and ending off. Average four readings |
+| 4 × 800 µs | Same four-pulse measurement with a longer settling interval |
 
-Die Zeitangaben sind nominelle Wartezeiten vor der Wandlung. ADC-Lesezeit und Taskplanung kommen hinzu. Im Fahrbetrieb wird kein exakt getakteter Träger versprochen. Beide Empfänger behalten getrennte Verstärkungsbereiche. Nach einer Änderung verwirft die Firmware den alten Filterzustand für die Entfernung. Während der Umschaltung darf eine veraltete Probe keine Fahrt freigeben.
+These times are nominal waits before conversion. ADC and task scheduling add overhead. For precise timing use the dedicated P12 probe below. **Set baseline** remembers the median of the last five clear samples for each side in the selected mode. The displayed Δ is relative to that reference. It does not alter the firmware curve.
 
-### Kennlinien im Dashboard aufnehmen
+### Fit the two distance curves
 
-1. Proxi in normaler Einbaulage befestigen. Maßband und eine große matte weiße Karte bereitlegen. Beleuchtung, Ausrichtung und Verfahren über die gesamte Reihe unverändert lassen.
-2. Unter **Geräteprofil · 10–55 cm** mit freier Sicht beginnen. An jeder Position **Messpunkt aufnehmen** wählen. Das Dashboard sammelt 16 zeitlich verschiedene Messpaare. Für die sechs Stützpunkte die Karte bei 10, 18, 25, 35, 45 und 55 cm ab Visier mittig vor beide Sensoren stellen. Der Diagrammverlauf zeigt beide Seiten getrennt.
-3. Bei 30 cm eine unabhängige Gegenprobe aufnehmen, dann die Karte für den zweiten Leerwert entfernen. **Zurück** wiederholt einen Punkt. **Neue Reihe** leert die aktuelle Reihe. Die vollständige Aufnahme liegt als JSON unter `messungen/ir/`.
-4. Beide Seiten müssen eine fallende, vom Leerwert unterscheidbare Kennlinie liefern. Eine stark veränderte Umgebungsreflexion, übersteuerte Rohwerte, untrennbare Stützpunkte oder mehr als 3,5 cm Abweichung bei der Gegenprobe verhindern die Übernahme. Bei Problemen die Beleuchtung und den Kartenwinkel prüfen und im Live-Signal beide Kanäle beobachten.
-5. Mit **Kurven testen** beide Tabellen zusammen in den Arbeitsspeicher übertragen. Die neuen Werte im Live-Reiter bei zusätzlichen Abständen prüfen. **Auf Proxi speichern** schreibt alle geänderten Tabellen und den aktiven Modus. Jedes Verfahren hat seine eigenen Kennlinien. **Werkskurve testen** entfernt die eigenen Werte für den aktiven Modus im RAM. Erst Speichern macht diese Änderung dauerhaft.
+1. Fix the robot in its normal orientation. Place the tape measure’s zero at the front of the visor. Centre a matte white card, preferably A3 landscape, perpendicular to the viewing direction. Keep lighting, material and pulse mode constant.
+2. Enter each distance in cm in **Live signal** and click **Save level**. Each click immediately saves one fresh pair to a per-mode CSV under `messungen/ir/`. Small and negative returns are retained. The next click requires a new sample. Repeat distances and any order are allowed.
+3. **Fit curve** works locally with two distinct valid distances per side. The app takes the median at each distance and fits a decreasing isotonic curve with shape-preserving interpolation. **Load** reopens measurements. **New series** keeps the previous file intact.
+4. To upload, provide at least four distinct valid distances per side spanning 10 to at least 40 cm. Include extra points around 25 cm. The two tables share an interval from 100 mm to the last common distance, capped at 550 mm. Each table uses 17 evenly spaced distances, including both endpoints. Reflection is stored in units of 0.125 mV. Values must be positive, strictly decreasing after quantization and span at least 30 units.
+5. **Test on Proxi** transfers both curves and selects the pulse mode in RAM. The firmware checks bounds, ordering and checksum before applying either side. Measure independent distances between the original points. If they agree, choose **Save permanently** to persist the profiles and mode. The firmware reads the record back to verify it.
+6. Repeat for other surfaces before relying on the result. To remove the custom profile for the active mode, open **Device profile · 10–55 cm**, choose **Test factory curve**, verify the result and choose **Save on Proxi**.
 
-Die Kalibrierung ist oberflächenabhängig. An dunklen, schmalen und schräg stehenden Hindernissen separat prüfen. Für das feste Geräteprofil bleibt 55 cm der obere Modellwert. Bei freien Fits ist die in der Live-Ansicht angegebene Grenze maßgeblich.
+The test robot used 13 pairs over seven distances between 10 and 50 cm at 4 × 800 µs. Its stored table ends at 50 cm. Those measurements belong to that robot and setup. They are separate from the firmware images.
 
-### Exakt getaktete Einzelmessung
+### Fixed six-point profile
 
-Für eine Sprungantwort oder einzelne Frequenzen den Proxi mit gedrücktem A einschalten, bis I erscheint. Der Antrieb bleibt in diesem Messmodus gesperrt. Unter **IR · P12** eine Sprungantwort oder eine Frequenz zwischen 250 Hz und 5 kHz wählen und **Auswahl einmal messen** klicken. Die Hardware erfasst die beiden Kanäle nacheinander. Die Auswahl gilt für diese Aufnahme. Über die geführte Messreihe steht weiterhin der Hell-Dunkel-Vergleich zur Verfügung. Ohne gedrückte Taste neu starten, um den Normalbetrieb wiederherzustellen.
+The alternative **Device profile · 10–55 cm** workflow uses the older normalized range. Select **Activate mode** and record a clear view. Use **Capture point** at 10, 18, 25, 35, 45 and 55 cm. Each point uses 16 separate sample pairs. Then measure 30 cm as an independent check and remove the card for a second baseline. **Back** repeats a point. The complete series is saved as JSON.
 
+A drifting baseline, clipped readings, indistinguishable points or an error above 3.5 cm at the check distance prevent acceptance. **Test curves** activates the two tables in RAM. **Save on Proxi** persists all modified profiles. Use the free fit above when the older 150 mV normalized range is too narrow.
 
-## Einschwingzeit und Modulation an P12
+### P12 step response and modulation
 
-Der NCS-Build enthält zwei Betriebsarten. Für die Messung **nur A beim Einschalten gedrückt halten**, bis die Matrix ein I anzeigt. Die Motoren bleiben aus. Die Messfirmware startet weder die automatische Controller-Suche noch die Navigation oder den OTA-Empfang. Während der Aufnahme wird die Anzeige dunkel. Beim Einschalten ohne Taste startet wieder die normale Firmware mit IRADC. Das spätere Gedrückthalten von A im Normalbetrieb dient weiterhin dem Pairing.
+Power on while holding only board A until **I** appears. This boots the dedicated probe with the drive disabled. Return to normal operation by restarting without holding a button. The dashboard identifies the probe automatically. Run `./start_dashboard.sh --demo` to practise without hardware.
 
-### Aufnahme am Mac
+1. With dim, uniform light, place the white card at 25 cm. Select **Measure card at 25 cm**, remove your hands and wait for confirmation. Remove the card and choose **Measure clear view**.
+2. Optionally select **Start bright light comparison**, increase the lighting and repeat the two positions. Keep the light fixed within a pair. For a single trace choose a step response or frequency and **Measure selection once**.
+3. Open the saved results. The dashboard generates a chart and summary in both languages for new sessions. Older folders with only `p12.png` and `ergebnis.txt` display their original results. Raw data and `einschwingen.csv` and `frequenzen.csv` remain under `messungen/ir/`.
 
-1. Im Projektverzeichnis `./start_dashboard.sh` starten. Das Dashboard erkennt die Betriebsart von Ozzy automatisch und öffnet im Messmodus den Reiter **IR · P12**. Mit `./start_dashboard.sh --demo` lässt sich der gesamte Ablauf ohne Funk und ohne Gerät ausprobieren.
-2. Proxi im Batteriebetrieb auf einem Tisch fixieren. Bei gedämpftem Licht eine matte weiße Karte, möglichst A3 quer, im rechten Winkel zur Blickrichtung aufstellen. Die Vorderseite der Karte liegt 25 cm vor dem Visier. Beide Sensoren müssen auf dieselbe Fläche zeigen.
-3. **Karte bei 25 cm messen** anklicken. Den Karton fixieren und die Hände aus dem Sichtfeld nehmen. Erst nach der Rückmeldung die Karte entfernen und **Freie Sicht messen** starten. Proxi und Beleuchtung dabei unverändert lassen.
-4. Für den Hellvergleich die Raumbeleuchtung erhöhen, die Karte wieder auf 25 cm stellen und beide Aufnahmen wiederholen. Die Auswertung berücksichtigt dann beide Lichtstufen und beide Empfänger. Ein kompletter Durchgang mit zwei Lichtstufen dauert mit den Standardpausen mindestens rund drei Minuten zuzüglich BLE-Übertragung und Umbau.
-5. Die Ergebnisse liegen unter `messungen/ir/p12-<Zeitstempel>/`. Die Simulation verwendet getrennte Ordner mit Präfix `demo-`. Messwerte und Empfehlungen ändern weder den Fahrbetrieb noch gespeicherte Einstellungen. Nach einem Neustart ohne Taste kann die Entfernungskalibrierung folgen.
+The probe measures one ADC input per pulse train, alternating inputs while both emitters switch together. Each step is 2 ms off, 2 ms on, 2 ms off. The primary trace uses 50 µs spacing with 40 µs acquisition. A 20 µs trace with 10 µs acquisition checks for faster responses. Timing uses Nordic [TIMER](https://docs.nordicsemi.com/r/bundle/ps_nrf52833/page/timer.html), [PPI](https://docs.nordicsemi.com/r/bundle/ps_nrf52833/page/ppi.html), [GPIOTE](https://docs.nordicsemi.com/r/bundle/ps_nrf52833/page/gpiote.html) and SAADC.
 
-Als Alternative zum Dashboard dient `./ir-modulation.command`. Den BLE-Platz immer nur mit einer Anwendung belegen. Die Kommandozeile unterstützt `--demo`, `--wiederholungen 12`, `--weiter "<Messordner>"` für abgebrochene Reihen sowie `--auswerten "<Messordner>"` zum erneuten Auswerten ohne Hardware. Bei einer Unterbrechung wird der letzte unvollständige Block neu aufgenommen. Nur bei unverändertem Versuchsaufbau fortsetzen. Die Einzelspuren werden als JSONL gespeichert. Eine Datei mit der Endung `.partial` gehört zu einer unterbrochenen Aufnahme.
+The sweep covers approximately 250 Hz to 5 kHz with four pulses at 50% duty within each burst. The 40 µs sampling window starts 48 µs before the next edge. The analysis evaluates settling to within 5% of the plateau. It rejects clipped traces and requires sufficient valid repeats, a window after settling, 80–120% of the reference swing and at least 12 dB signal-to-noise ratio. A shared recommendation has to work on both sides and under all recorded light levels. The experiment uses short bursts. It does not establish a safe continuous LED duty cycle.
 
-### Was gemessen wird
+### Command-line measurement tools
 
-P12 schaltet beide Sender gemeinsam. Um die Reihenfolge eines ADC-Scans als Fehlerquelle auszuschließen, erfasst die Firmware pro Pulsfolge nur einen Eingang. Sie wechselt zwischen AIN0 und AIN1. Damit sind die beiden Antworten auf dieselbe Anregung vergleichbar, zeitlich versetzt und enthalten das optische Übersprechen beider Sender.
-
-- **Sprungantwort.** Je 2 ms aus, ein und wieder aus. Die Hauptmessung hat 50 µs Raster und 40 µs ADC-Erfassungszeit. Eine Vergleichsspur mit 20 µs Raster und 10 µs Erfassungszeit macht schnelleres Verhalten sichtbar. Kürzere Erfassung kann bei hoher Quellimpedanz den Messwert verändern. Ein Unterschied des Hubs über 10 % wird im Bericht vermerkt. Die Empfehlung nutzt die Hauptmessung.
-- **Zeitbezug.** TIMER2, TIMER3 und PPI lösen die P12-Flanken und die Wandlungen aus. Der SAADC schreibt die Werte per EasyDMA in den RAM. Die Zeitwerte beziehen sich auf das nominelle Ende des Erfassungsfensters. Die erste Probe nach der Flanke liegt bei nominell 42 bzw. 12 µs. Bei der schnellsten Antwort ergibt sich damit nur eine obere Zeitgrenze. Der tatsächliche Abstand der Flanken und die Einschwingzeit der gesamten optischen und elektrischen Strecke sind am Gerät zu prüfen.
-- **Auswertung.** Jede Spur wird um ihren Vorlauf bereinigt. Der Median der Leerspuren wird vom Median der Kartenspuren abgezogen. Das letzte Fünftel der eingeschalteten Phase liefert den Referenzhub. Als Einschwingzeit zählt der erste Punkt, ab dem die Spur für den Rest der Phase innerhalb von ±5 % des Hubs um den jeweiligen Endwert bleibt. Mindestens das letzte Fünftel muss im Band liegen. Zu schwache oder instabile Antworten führen zu keiner Empfehlung.
-- **Frequenzvergleich.** Zehn Halbperioden von 2.000 bis 100 µs ergeben rund 250, 470, 630, 1.000, 1.502, 2.000, 2.500, 3.333, 4.000 und 5.000 Hz. Vier Pulse pro Folge mit 50 % Tastgrad innerhalb der Folge. Das 40-µs-Messfenster beginnt jeweils 48 µs vor der nächsten Flanke. Für jeden Puls wird der Mittelwert seiner beiden benachbarten Dunkelproben abgezogen. Der Nettowert ist die Differenz der mittleren Pulsantworten mit Karte und bei freier Sicht. Das Rauschmaß kombiniert die Standardabweichung beider Gruppen quadratisch, mindestens mit dem Quantisierungsrauschen. Es ist ein Vergleich der Folgen mit vier Pulsen, keine spektrale Messung der Rauschdichte.
-- **Auswahl.** Standardmäßig acht Wiederholungen je Eingang, Lichtstufe und Einstellung. Gesättigte Spuren werden verworfen. Mindestens 80 % müssen gültig sein. Der Messbeginn muss nach dem langsameren Einschwingen liegen, der Hub zwischen 80 und 120 % der Referenz und der Signal-Rausch-Abstand bei mindestens 12 dB. Unter den zulässigen Frequenzen zählt das schwächste Ergebnis über alle Seiten und Lichtstufen. Innerhalb von 1 dB zum besten Ergebnis gewinnt die schnellere Einstellung. Das sind vorläufige technische Kriterien. Bei 25 cm gewonnene Kandidaten anschließend bei anderen Abständen und Materialien prüfen.
-- **Begrenzung.** Die Firmware startet kurze Folgen nur auf Anfrage. Der nominelle Einzelpuls dauert höchstens 2 ms. Pausen begrenzen den zeitlich gemittelten Einschaltanteil im Versuch auf höchstens etwa 1 %. Die LED-Beschaltung bleibt unverändert. Eine Freigabe für dauerhafte Modulation lässt sich daraus nicht ableiten.
-
-`einschwingen.csv` enthält beide Zeitraster, `frequenzen.csv` die Kriterien und Ausschlussgründe je Seite, `p12.png` das Diagramm und `ergebnis.txt` die Zusammenfassung. Die Rohdateien bewahren die vorzeichenbehafteten ADC-Werte und den je Eingang und Lichtstufe konstanten Messbereich. Der Messmodus antwortet auf `IRP?` mit `IRP1:P12:4:2000`. Normale 36-Byte-Telemetrie und die 20-Byte-IRADC-Diagnose bleiben im normalen Startmodus verfügbar.
-
-Die Zeitsteuerung orientiert sich an der Nordic-Dokumentation zu [TIMER](https://docs.nordicsemi.com/r/bundle/ps_nrf52833/page/timer.html), [PPI](https://docs.nordicsemi.com/r/bundle/ps_nrf52833/page/ppi.html), [GPIOTE](https://docs.nordicsemi.com/r/bundle/ps_nrf52833/page/gpiote.html) und [SAADC](https://docs.nordicsemi.com/r/bundle/ps_nrf52833/page/saadc.html).
-
-## Geführte IR-Messreihe
-
-**Vorbereitung.** Die neue Firmware mit `IRADC` muss bereits auf dem micro:bit laufen. Das Werkzeug prüft beim Verbinden, ob Ozzy aktuelle Rohdaten liefert. Es überträgt keine Firmware und verändert keine Einstellungen. Proxi im Batteriebetrieb auf einem festen Tisch lassen, Dashboard schließen, Controller ausschalten und beim Einschalten die Front freihalten.
-
-1. Maßband mit der Null an der Vorderkante des Visiers befestigen. Einen matten weißen Karton, möglichst A3 quer, senkrecht zur Blickrichtung aufstellen. Die Vorderseite der Karte liegt auf der jeweiligen Markierung. Beide Sensoren sollen gleichzeitig auf die Fläche blicken. Karton mit einer Stütze von hinten fixieren.
-2. Mit gleichmäßig gedämpftem Licht beginnen. Keine direkte Sonne. Zuerst den Karton ganz entfernen und auch Hände und andere Gegenstände aus dem Sichtfeld nehmen.
-3. Im Projektverzeichnis `./ir-messreihe.command` starten. Jede Position mit Enter bestätigen und bis zur Rückmeldung ruhig halten. Mit `q` pausieren. Der angezeigte Befehl mit `--weiter` setzt die Messreihe am nächsten fehlenden Punkt fort. Den Aufbau dabei unverändert lassen.
-
-| Reihenfolge | Position in cm, ab Visier | Aufgabe |
-|---|---|---|
-| 1 | freie Sicht | Leerwert am Anfang |
-| 2 bis 8 | 10, 18, 20, 25, 35, 45, 55 | Kennlinie aufbauen |
-| 9 bis 12 | 50, 40, 30, 15 | Abstand unabhängig prüfen |
-| 13 | freie Sicht | Leerwert am Ende |
-
-Pro Position zeichnet das Werkzeug 60 zeitlich verschiedene Messpaare auf. Für den Hellvergleich nach der ersten Runde die Raumbeleuchtung erhöhen und mit `j` fortfahren. Für eine andere Oberfläche einen eigenen Durchgang mit `./ir-messreihe.command --oberflaeche grau` oder `--oberflaeche schwarz` starten. Der sichtbare Farbton allein sagt wenig über die IR-Reflexion aus.
-
-### Auswertung
-
-Unter `messungen/ir/<Datum-Uhrzeit>/` liegen die Einzeldateien. Ein vollständiger Durchgang erzeugt zusätzlich folgende Dateien.
-
-| Datei | Inhalt |
-|---|---|
-| `rohdaten.csv` | Ungefilterte Einzelmessungen in beiden Kanälen einschließlich Verstärkungsbereich |
-| `messpunkte.csv` | Median, Streuung, Gültigkeit und Signal nach Leerwertabzug |
-| `kennlinien.png`, `kennlinien.csv` | Kurven und Tabellen der verwendbaren Stützpunkte, getrennt nach Seite und Licht |
-| `pruefung.csv` | Gemessener und geschätzter Abstand, Fehler in mm und ausgeschlossene Prüfpositionen |
-| `hell_dunkel.csv` | Nach zwei Durchgängen die Differenzen hell minus dunkel für jede Position und Seite |
-
-Für jede Seite und Beleuchtung wird der Median der Aus-An-Aus-Differenzen in Millivolt gebildet. Als Nullpunkt dient der Mittelwert der beiden Leermediane. Die erste Auswertung nutzt vorläufige Qualitätskriterien. Mindestens 54 der 60 Messungen müssen gültig sein. Die geschätzte Streuung ist der größere Wert aus 1,4826 mal der medianen absoluten Abweichung und einem ADC-Schritt. Das Nettosignal muss über dem Dreifachen der größeren Streuung von Messpunkt und Leerwert plus halber Leerwertänderung liegen. Bei starker Leerwertdrift die Messung wiederholen.
-
-Für die umgekehrte Zuordnung von Signal zu Abstand wird der längste eindeutig fallende Abschnitt nach Distanzspanne verwendet. Mindestens drei aufeinanderfolgende Stützpunkte müssen sich um mehr als die größere ihrer Streuungen unterscheiden. Dazwischen wird linear interpoliert. Außerhalb dieses Bereichs bleibt die Schätzung leer. Die vier Prüfpositionen sind von der Anpassung ausgeschlossen. Den mittleren und größten absoluten Fehler immer zusammen mit der Anzahl auswertbarer Prüfpositionen beurteilen. Die Tabellen sind Kandidaten für die spätere Firmware. Deren bisheriger Rechenweg begrenzt das Signal auf 4.095 normierte Counts und hat einen eigenen Startabgleich. Vor einer Übernahme müssen die Einheiten und der Nullpunkt übereinstimmen.
-
-Erneute Offline-Auswertung mit `./ir-messreihe.command --auswerten messungen/ir/<Datum-Uhrzeit>`. Für zusätzliche Einzelpunkte ist `tools/ir_compare.py capture` verfügbar.
-
-Der NUS-Befehl `IRADC` liefert die letzte Messung als 20 Bytes, Format `<BBI2B6H`. Nach 0xAD folgen Gültigkeitsmaske (Bit 0 links, Bit 1 rechts), Zeitstempel in ms, Bereichsindizes links/rechts aus der Tabelle ab 0 und die drei ADC-Paare. Es werden keine dauerhaften Einstellungen verändert.
-
-## Kompass und Drehrate
-
-Die Projektachsen für Beschleunigung und Magnetfeld sind `(-Z, -X, -Y)` aus den Rohachsen. Beim eingesetzten micro:bit zeigt die USB-Kante nach oben. Der Kurs wächst entgegen dem Uhrzeigersinn. Der Motorregler verwendet das entgegengesetzte Vorzeichen.
-
-[ST, Datenblatt LSM303AGR, Tabellen 3 und 10](https://www.st.com/resource/en/datasheet/lsm303agr.pdf) liefert typische Werte für Auflösung und Rauschen. Das Python-Modell verwendet 1 mg je Schritt bei ±2 g im hochauflösenden Modus, 3 mg Beschleunigungsrauschen, 1,5 mG pro Magnetfeldschritt und 3 mG magnetisches Rauschen mit Offsetkorrektur. Diese typischen Werte garantieren keine Genauigkeit des eingebauten Roboters.
-
-Der Filter schätzt Kurs und Drehrate zusammen mit symmetrischer Kovarianz. Der Zustandsübergang verwendet die gemessene Zeitspanne. Nach mehr als 300 ms Unterbrechung wird neu initialisiert. Das Modell nimmt −0,4 °/s pro Prozent Drehbefehl an. Die effektive Zeitkonstante von 1,0 s und die Gewichte Q = (0,1, 120) pro Sekunde, R = 16 Grad² stammen aus dem Simulationsraster. Die Schwerkraftreferenz folgt nur Messungen zwischen 0,8 und 1,2 g. Ein um mindestens 20 % geänderter Feldbetrag oder eine horizontale Feldkomponente bis 0,05 G unterdrückt die Magnetkorrektur.
-
-Für die Hardwareprüfung zuerst B drei Sekunden halten und den Roboter rund 30 Sekunden langsam um alle Achsen drehen. Anschließend den Kompass bei stillstehenden, gehenden und drehenden Motoren gegen markierte Winkel prüfen. Ein zusätzlicher Drehratensensor würde bei magnetischen Störungen eine unabhängige Messgröße liefern.
-
-## Magnetometer und dynamische Motorkorrektur
-
-**Voraussetzung.** Das Dashboard und die Firmware müssen aus dem gleichen Projektstand stammen, hier Build 1.0.0-ble.38. Für den realen Versuch ohne gedrückte Taste starten. Der separate P12-Messmodus ist ausschließlich für die IR-Sensoren vorgesehen.
-
-### Ablauf ohne Roboter ausprobieren
+Close the dashboard before using a hardware probe. The CLI keeps the original German option names. Use `--weiter DIRECTORY` to resume or `--auswerten DIRECTORY` to analyse a saved session. Only one application should own the BLE dashboard link.
 
 ```bash
-cd ~/proxi-microbit
-./start_dashboard.sh --mag-demo
+./ir-modulation.command --demo
+./ir-modulation.command --wiederholungen 12
+./ir-messreihe.command
+./ir-messreihe.command --oberflaeche grau
+.venv/bin/python tools/ir_compare.py simulate --plot ir.png
 ```
 
-Der Modus verwendet künstliche Messreihen und startet keine Funkverbindung. Der Mac kompiliert das C-Modell und den Magnetometerdienst in eine temporäre Bibliothek. Dafür ist ein C-Compiler erforderlich. Takt, Funk, Motorausgänge und Flash werden simuliert. Die Anzeige läuft vierfach beschleunigt. Auf **Kalibrierung starten** klicken, dann unter **Motorfeld** den simulierten Prüfstand freigeben, messen und den Vorschlag prüfen. Das simulierte Profil lebt nur bis zum Beenden des Programms.
+`ir-messreihe.command` uses normal IRADC mode. Press Enter at each position or q to pause. It collects 60 distinct pairs at each point. Start with a clear view, then train at 10, 18, 20, 25, 35, 45 and 55 cm. Check at 50, 40, 30 and 15 cm and finish with a clear view. Reply `j` for the brighter run. The tool uses a median and a scatter estimate of at least one ADC count. It requires 54 valid readings, tests separation from the baseline and keeps the widest strictly decreasing sequence of at least three distinguishable points. It interpolates within that interval only.
 
-### Kompass kalibrieren
+The files `rohdaten.csv`, `messpunkte.csv`, `kennlinien.csv`, `kennlinien.png` and `pruefung.csv` contain samples, point summaries, curves and independent checks. `hell_dunkel.csv` compares lighting conditions. The guided CLI does not change device settings.
 
-1. Im Projektverzeichnis `./start_dashboard.sh` starten. Bei verbundener Xbox Sticks und Trigger loslassen und auf den Stillstand beider Motoren warten. Den Reiter **Magnetometer** öffnen. Der micro:bit bleibt in seiner normalen Einbaulage im Proxi.
-2. Abstand zu Stahl, Lautsprechern, Netzteilen, magnetischen Haltern und stromführenden Leitungen halten. Ohne Xbox **Kalibrierung starten** drücken. Bei verbundener Xbox **Antrieb sperren und kalibrieren** drücken. Alternativ B am Gerät drei Sekunden halten. Der Antrieb bleibt während der Kalibrierung gesperrt.
-3. Den gesamten Proxi langsam um alle drei Achsen drehen. Das Display, seine Rückseite, die beiden Seiten und beide USB-Lagen jeweils kurz nach oben halten. Auch die Übergänge durchfahren. Die sechs Haken beschreiben die Lage im Schwerefeld. Die acht Sektoren beziehen sich auf die Verteilung der Magnetfeldpunkte um ihren Mittelpunkt.
-4. Nach 600 gültigen Proben, normalerweise etwa 30 Sekunden, meldet die Firmware das Ergebnis. Die orange Punktwolke zeigt die Rohdaten. Grün zeigt die korrigierten Punkte. Mit Ziehen drehen, mit dem Mausrad zoomen. **Live** löst das festgehaltene Ergebnis wieder. Die Tabelle zeigt das laufende Signal in µT sowie Offsets und dimensionslose Skalen.
-5. Die Messung vor dem nächsten Versuch bei Bedarf mit **CSV speichern** exportieren. Eine erfolgreiche Neukalibrierung ersetzt das statische Profil und entfernt ein älteres Motorprofil. Bei ungenügender Abdeckung, Abbruch oder Schreibfehler bleibt die frühere Kalibrierung erhalten.
+## Compass calibration
 
-Die Firmware verwirft pro Achse die drei extremsten Werte an jedem Ende. Aus den übrigen Grenzen berechnet sie Mittelpunkt und Achsenskalierung. Das ist eine diagonale Soft-Iron-Korrektur. Eine gedrehte Ellipsoidachse wird damit nicht vollständig korrigiert. Aus mindestens vier passenden Beschleunigungsproben pro Gerätefläche und mindestens drei Feldpunkten pro Oktant ergibt sich die Abdeckungsprüfung. Die UI schätzt die Sektoren aus den empfangenen Punkten. Ausschlaggebend ist die Entscheidung der Firmware über alle 600 Werte. Der Variationskoeffizient (CV) ist die Standardabweichung des Feldbetrags geteilt durch seinen Mittelwert. Er darf nach der Korrektur höchstens 12 % betragen und sich um höchstens 1,5 Prozentpunkte verschlechtern. Der Wert beschreibt die Gleichmäßigkeit des Feldbetrags und ist kein Kursfehler in Grad.
+The [LSM303AGR](https://www.st.com/resource/en/datasheet/lsm303agr.pdf) supplies acceleration and magnetic field. There is no independent yaw gyro. The firmware requests 100 Hz and normally processes a pair every 50 ms. It discards the first three startup samples before initializing the magnetic reference. A slowly varying gravity estimate reduces gait-induced tilt. The filter predicts yaw from motor command and corrects it with the compass. It rejects large field-strength changes, but a rotated magnetic field of similar strength can still bias the heading.
 
-### Die Motorstörung messen
+The current model assumes −0.4°/s per percent turn command, a 1 s effective time constant, process weights of 0.1 and 120 per second, and 16 deg² observation variance. A gap above 300 ms reinitializes the filter. To rerun the model offline use `.venv/bin/python tools/sensor_model.py --optimize --plot heading.png`.
 
-**Zuerst den Körper des Proxi starr und verdrehsicher auf einer nichtmagnetischen Unterlage fixieren.** Die Beine und die beweglichen Teile müssen frei laufen. Antrieb und Getriebe nicht blockieren. Der Versuch funktioniert nur bei gleichbleibender Ausrichtung. Eine Drehung um die Hochachse kann wie eine magnetische Störung aussehen.
+1. Practise with `./start_dashboard.sh --mag-demo` or connect to a stationary Proxi in normal mode. Keep steel, magnetic mounts, loudspeakers and power cables away. Leave the micro:bit installed.
+2. Open **Magnetometer → Calibration**. Select **Start calibration**, or **Lock drive and calibrate** when the Xbox is connected. Alternatively hold board B for 3 s. Leave the controls neutral.
+3. Slowly turn the whole robot around all three axes. Pause briefly with the display, back, each side and both USB orientations facing up. Pass through intermediate angles. The six face indicators refer to gravity. The eight sectors refer to magnetic coverage.
+4. Wait for 600 valid samples, normally about 30 s. The plot displays raw and corrected values. Drag to rotate and scroll to zoom. **Save CSV** exports up to 4,000 samples and a JSON snapshot of the parameters under `messungen/magnetometer/`.
+5. A successful new static calibration replaces the previous compass profile and clears the old motor correction. Rejected measurements and failed writes retain the previous profile. Return the controller to neutral before enabling drive again.
 
-1. Mit gültigem Kompassprofil die Xbox verbinden und alle Steuerelemente loslassen. Wenn der Proxi H zeigt, einmal kurz die grüne A-Taste am Controller antippen. Ein bereits gültiges Kompassprofil kann weiterverwendet werden. Nur die statische Kalibrierung erfordert das Drehen in sechs Lagen.
-2. Unter **Magnetometer → Motorfeld** den Aufbau bestätigen. **Automatik starten · Motoren** startet die Abfolge mit Ruhefeldern zwischen den vier Bewegungen. Die Firmware legt nacheinander vorwärts, rückwärts, rechts und links jeweils 84 % PWM an. Die Gegenprobe wiederholt die Reihenfolge mit 52 %. Bei einem gestörten Messfenster wiederholt die Firmware die betroffene Richtung. Die automatische Messung läuft höchstens 45 Sekunden. Ein einzelner Motorabschnitt ist auf etwa 1,4 Sekunden begrenzt.
-3. Das Dashboard während der Automatik auf dem Messreiter lassen. **Abbrechen**, B am micro:bit oder ein Eingriff mit der Xbox stoppt die automatische Ansteuerung. Einen manuellen Lauf wählt man vor der Bestätigung über den Schalter **Automatik**. Nur im manuellen Modus Stick vorwärts, Stick rückwärts, RT für rechts und LT für links verwenden. Die Zielbereiche sind 75 bis 100 % zum Lernen und 40 bis 65 % zur Gegenprobe. Im manuellen Modus stoppt das Loslassen die Motoren und **Abbrechen** nur die Messung.
-4. Jeder Abschnitt erfordert 12 aufeinanderfolgende Messungen, etwa 600 ms. Die ersten vier werden verworfen. Die verbleibenden acht liefern den Mittelwert. Bei laufendem Motor bewertet die Firmware die Richtungsänderung des mittleren Beschleunigungsvektors getrennt von seinem Betrag. Dieser muss zwischen 0,85 und 1,15 g liegen. Im Stillstand vergleicht sie wieder den vollständigen Vektor und das Ruhefeld vor und nach jedem Motorlauf. Bei über 1,5 bis einschließlich 3 µT Abweichung wiederholt sie das Ruhefenster einmal. Die Referenz bleibt unverändert. Ein erneuter Wert über 1,5 µT oder eine Abweichung über 3 µT verwirft nur die aktuelle Richtung. Das gilt auch bei mäßigen Lageänderungen und Vibrationen. Alle Steuerelemente loslassen. Nach zwei übereinstimmenden Ruhefenstern dieselbe Richtung erneut ansteuern. Bestätigte Richtungen bleiben erhalten. Eine starke Lageänderung, Ausfall der Verbindung oder im manuellen Modus ein Zeitlimit von drei Minuten beenden den Versuch. Vor dem Abnehmen des Proxi beide Motoren stillsetzen.
-5. Bei bestandener Prüfung zeigt die blau gestrichelte Vorschau die Wirkung auf die aufgezeichneten Werte. **Speichern und aktivieren** übernimmt das Modell bei stillstehenden Motoren. **Verwerfen** lässt die bisherige Einstellung bestehen. Die gespeicherte Korrektur kann bei Stillstand aus- und wieder eingeschaltet werden.
+The static fit removes the three outermost readings at each end of each axis, then estimates offsets and diagonal scale factors. It requires all six orientations and at least three samples in each corrected field octant. Corrected field variation must be at most 12% and may increase by at most 1.5 percentage points. The fit cannot correct an arbitrary rotated ellipsoid.
 
-### Wie die Korrektur arbeitet
+## Motor field compensation
 
-Der Motor erzeugt je Richtung einen eigenen Störvektor. Die Firmware zieht vom Feld bei laufendem Motor den Mittelwert der beiden benachbarten Ruhephasen ab und teilt die Differenz durch den mittleren PWM-Anteil. So entstehen vier dreiachsige Koeffizienten in µT bei 100 % Ansteuerung. Die zweite Runde prüft die Vorhersage bei geringerer Leistung, ohne die Koeffizienten nachträglich anzupassen.
+Secure the body against rotation on a nonmagnetic stand. The legs must move freely. A valid static profile is required. Connect the Xbox, release all controls and check **Inputs**. If H appears, tap and release green A.
 
-Ab Build 31 bleibt der mit hoher Leistung ermittelte Störvektor während der Gegenprobe unverändert. Von den acht auswertbaren Messwerten jeder Ruhe- und Lastphase dienen die Positionen 1, 3, 5 und 7 zur Auswahl der Richtungen. Verringert die Korrektur den Fehler dort um weniger als 0,10 µT, wird ihr Störvektor auf null gesetzt. Das Dashboard markiert diese Richtung mit „ohne Korrektur“. Die übrigen Positionen 2, 4, 6 und 8 prüfen den Vorschlag. Die Gruppen stammen aus demselben Zeitfenster und können korreliert sein. Die Prüfung umfasst auch die ausgelassenen Richtungen. Deren Fehler geht auf beiden Seiten unverändert ein. Eine spätere Verschlechterung in der Prüfgruppe kann den Vorschlag weiterhin zu Fall bringen.
+1. In **Magnetometer → Motor field** select automatic control, confirm the setup and choose **Start automatic motor test**. Stay on that tab. The firmware runs 17 phases, alternating rest with forward, reverse, right and left, first at 84% PWM and then at 52% for verification. A disturbed direction can be repeated. The automatic run is limited to 45 seconds with about 1.4 seconds per powered section.
+2. **Cancel**, board B, a manual override or leaving the tab stops automatic drive. In manual mode use the stick for walking, RT for right and LT for left. Aim for 75–100% while training and 40–65% while verifying. Release the controls to stop manual motion. **Cancel** alone ends a manual measurement.
+3. Inspect the dashed preview and directional coefficients. **Save and enable** accepts a validated model while stopped. **Discard** retains the old one. A saved correction can be disabled or re-enabled at rest.
 
-Der Prüffehler ist die Wurzel des mittleren quadrierten Vektorfehlers über alle vier Richtungen. Die vorläufigen Freigabekriterien sind ein Ausgangsfehler von mindestens 0,8 µT, mindestens 20 % Verbesserung und höchstens 0,3 µT Verschlechterung in einer einzelnen Richtung. Ein Störvektor bei voller Ansteuerung darf 20 µT nicht überschreiten. Unterhalb der Nachweisgrenze ist es sinnvoll, die Korrektur ausgeschaltet zu lassen.
+Each phase needs 12 consecutive samples. The first four are discarded. The motor contribution is estimated from the mean field relative to the adjacent rest windows, divided by PWM fraction. Training and validation use different power levels. Directions with too little benefit can receive zero correction. The firmware requires at least 0.8 µT initial error, a reduction of at least 20% overall, and no direction worse by more than 0.30 µT. Each full-power vector is limited to 20 µT.
 
-Bei jeder neuen Sensorprobe wählt die Firmware den zur jeweiligen Laufrichtung passenden Vektor für Geh- und Drehmotor, gewichtet beide mit dem aktuellen PWM-Anteil und addiert sie. Die Summe wird vor der statischen Kalibrierung vom Rohfeld abgezogen. Bei Stillstand ist der Motoranteil null. Übersteigt der gemeinsame Vektor 20 µT, fällt die Probe auf die statische Korrektur zurück. Die Plausibilitätsprüfung des Kursfilters bleibt aktiv.
+During use the firmware scales the applicable walk and turn vectors by their signed direction and duty. It subtracts the combined contribution before static correction. If the combined vector exceeds 20 µT, the sample uses static correction alone. PWM is a proxy for current. Ground load, battery state and friction can change the field at the same duty. For context see [PX4 compass power compensation](https://docs.px4.io/v1.14/en/advanced_config/compass_power_compensation) and [ArduPilot compass setup](https://loud.ardupilot.org/copter/docs/common-compass-setup-advanced.html).
 
-**Grenze des Modells.** Der Proxi liefert die PWM-Anforderung, keine Messung des Motorstroms. Bei gleichem Tastgrad können sich Last, Batteriezustand und Strom ändern. Die [PX4-Dokumentation zur Kompasskompensation](https://docs.px4.io/v1.14/en/advanced_config/compass_power_compensation) beschreibt eine vergleichbare Trennung von statischer Kalibrierung und leistungsabhängigem Einfluss. [ArduPilot erläutert die Grenzen der Ansteuerung als Stromersatz](https://loud.ardupilot.org/copter/docs/common-compass-setup-advanced.html). Deshalb nach dem Prüfstand bei markierten Ausrichtungen mit und ohne Korrektur vergleichen. Besonders beide Motoren gemeinsam und das Gehen unter Last prüfen. Bei schlechteren Ergebnissen die Korrektur wieder ausschalten.
+## Magnetic FFT
 
-### Speicherung und BLE
+Use `./start_dashboard.sh --fft-demo` for a synthetic comparison. On hardware choose one direction and duty for the entire series, for example **Walk forward** at 60%. Keep compass calibration, motor compensation, initial orientation, battery and environment as consistent as possible.
 
-Die bestehende V3-Kalibrierung wird gelesen. Beim Speichern landen statische Parameter, Motorprofil und Aktivierungszustand gemeinsam mit einer Prüfsumme im neuen Einstellungsschlüssel `mag_cal/profile1`. Vor einer Bestätigung liegen Motorvorschläge nur im RAM. Die Standardtelemetrie bleibt 36 Byte lang. Der Reiter ruft mit `MAG?` zusätzlich Messdaten für ein Zeitfenster von vier Sekunden ab und erneuert es im Betrieb.
-
-| Meldung | Inhalt |
+| State | Setup |
 |---|---|
-| 0xAE, 36 Byte | Zeitstempel, Rohfeld, verwendetes Feld, Beschleunigung, PWM, Fortschritt, Lage und Status |
-| 0xAF, 20 Byte | Offsets, Skalierung und Qualitätswerte des statischen Profils |
-| 0xB0, 32 Byte | Motorvektoren, Fehler vor und nach der Korrektur, Art des Profils |
-| CAL / MCANCEL | Statische Messung starten bzw. laufende Messung oder Vorschlag verwerfen |
-| MTRAIN / MAPPLY | Motorfeld erfassen bzw. geprüften Vorschlag übernehmen |
-| MON / MOFF | Vorhandenes Motorprofil ein- bzw. ausschalten |
+| At rest | Both motors stopped. Record this first |
+| No load | Body secured on a stand, legs free |
+| Under load | Feet on a clear, level path with enough room for the entire run |
 
-Der Export unter `messungen/magnetometer/` enthält bis zu 4.000 empfangene Proben des aktuellen Durchgangs als CSV und die zuletzt gemeldeten Parameter als JSON. `raw` ist das unbereinigte Feld, `used` der Eingang des Kursfilters und `static` die rückwirkende statische Korrektur mit dem aktuellen Profil. Die Feldkomponenten sind in µT angegeben, die Beschleunigung in mg. Simulationen tragen das Präfix `demo-`.
+With automatic control, confirm the setup for each powered measurement. Expect about six seconds of motion. Stay on the tab. Stop with board B or **Cancel**. In manual mode release the gamepad to stop motion. Never change the support while the motors run.
 
-### Automatik im Dashboard
+The firmware samples 512 consecutive readings after checking the required motor conditions. At 100 Hz this is nominally 5.12 s with approximately 0.195 Hz spacing. The actual rate comes from timestamps. The micro:bit computes a mean-subtracted, Hann-windowed FFT for each raw and corrected magnetic axis. The Mac compares this with its NumPy result. The default band ends at a quarter of the sample rate, about 25 Hz. **Up to Nyquist** extends the display to about 50 Hz, where the sensor response is attenuated. Higher frequencies can alias.
 
-Ab Build 32 erkennt das Dashboard über `BENCH?`, ob die Firmware automatische Prüfläufe unterstützt. Nur ein explizit gestarteter Lauf verarbeitet die zu seiner Kennung gehörenden Rückmeldungen. Alte Messbefehle starten keinen Motor. Die Kennung schützt vor veralteten Nachrichten und stellt keine Authentifizierung dar. Das Dashboard nutzt weiterhin den lokalen BLE-Dienst ohne eigene Zugangskontrolle. Den aufgebockten Proxi nur in kontrollierter Umgebung mit verbundenem eigenem Dashboard betreiben.
+- **DC-Δ** compares the mean with the reference at rest. For combined XYZ it is the magnitude of the difference vector.
+- **AC-RMS** measures fluctuations around the mean. The load comparison subtracts the unloaded RMS from the loaded RMS.
+- **Peak** and **Amplitude** identify the strongest component in the selected band. Compare with acceleration to look for mechanical coupling. Rotation in Earth’s field can change individual axes.
+- **Combined XYZ** combines the three per-axis amplitudes after transformation. **Magnitude** transforms the magnitude time series. They answer different questions.
 
-## Magnet-FFT und Klang
+Use **Export** for the session, CSV and plot under `messungen/fft/`. Use **Load** to reopen `session.json`. Inspect warnings about PWM mismatch, gaps, orientation and calibration before interpreting differences.
 
-Seit NCS-Build 1.0.0-ble.3 enthält die normale Roboterfirmware auch die Magnet-FFT und die Klangwerkstatt. Ohne gedrückte Taste starten. Für eine Offline-Vorschau genügt auf dem eingerichteten Mac folgender Aufruf.
+## Sound
 
-```bash
-cd ~/proxi-microbit
-./start_dashboard.sh --fft-demo
-```
+The speaker starts at 100% software volume. The firmware adjusts the duty cycle nonlinearly up to 50%. The audible level depends on pitch, mounting and the speaker. See [micro:bit PWM sound generation](https://support.microbit.org/support/solutions/articles/19000125291-how-the-micro-bit-produces-sound-via-pwm).
 
-Der Reiter **Magnet-FFT** zeigt drei künstliche Datensätze. Die Simulation führt den FFT-Code der Firmware auf dem Mac aus und benötigt einen C-Compiler. Mit **Klang** lassen sich die Tonfolgen am Mac vorhören. Es gibt keine automatische Wiedergabe. Für die echte Aufnahme das Dashboard mit `./start_dashboard.sh` öffnen.
+Select a sound under **Sound**, use **Play on Mac** for the digital preview or **Play on Proxi** with the robot stopped. **Apply volume** changes all sounds until restart. A zero setting silences warnings as well. If the slider differs from the device, **Apply … & play** sends the volume first. Xbox A, B, X and Y trigger Call and response, Click, Pixel trill and Radar. For offline rendering run `.venv/bin/python tools/proxi_sounds.py Proxi-sounds.wav`. See [Dance and heading control](dance.md) for the longer routines.
 
-### Die drei Betriebszustände vergleichen
+## Wire formats and persistence
 
-Den Roboter zunächst im gleichen Raum, mit möglichst gleicher Ausrichtung, Batterie und Kompasskalibrierung testen. Als erster Vergleich eignen sich **Gehen vorwärts** und 60 % PWM. Nur einen Motor verwenden. Zwischen den Messungen weder das Kompassprofil noch die Motorkorrektur wechseln. Die Anwendung fixiert Richtung und Ziel-PWM für eine Reihe.
+| Message | Contents |
+|---|---|
+| `IRADC` | 20 bytes, little-endian `<BBI2B6H`. Tag 0xAD, validity mask, timestamp, two gain indices and three ADC pairs |
+| `IRFIT?` | Mode, distance limits, CRC32 and dirty flag |
+| `IRFIT:` / `IRKEEP:` | Stage a pair in RAM / verify mode and checksum before saving. CRC32 covers one mode byte, two 16-bit bounds and 34 16-bit levels in little-endian order |
+| `0xAE` | 36 bytes. Timestamp, raw and used magnetic vectors, acceleration, duty, progress, orientation coverage and state |
+| `0xAF` | 20 bytes. Static offsets, scales and quality |
+| `0xB0` | 32 bytes. Motor vectors, validation errors and profile type |
+| `CAL` / `CALSAFE` / `MCANCEL` | Calibrate while disabled, lock the drive for calibration, cancel or discard |
+| `MTRAIN` / `MAPPLY` | Measure the motor contribution / accept a verified proposal |
+| `MON` / `MOFF` | Enable or disable a saved correction |
 
-| Aufnahme | Aufbau | Bedienung |
-|---|---|---|
-| Stillstand | Proxi steht ruhig. Möglichst dieselbe Ausrichtung wie beim anschließenden Versuch. | Stick und Trigger loslassen. Beide Motorausgänge müssen null sein. |
-| Freilauf | Gehäuse auf einer verdrehsicheren, nichtmagnetischen Unterlage fixieren. Die Beine bewegen sich frei. | Im Automatikmodus Aufbau bestätigen und **Freilauf · Motor starten** wählen. |
-| Last | Der Proxi läuft mit Bodenkontakt auf einer ausreichend langen, freien Strecke. | Gleiche Richtung und möglichst gleicher Tastgrad wie im Freilauf. Antrieb und Beine frei laufen lassen. |
-
-1. Im Reiter **Magnet-FFT** zunächst Stillstand aufnehmen. Das startet keinen Motor. Die Messung benötigt 50 passende Proben und anschließend 512 Messwerte.
-2. Mit verbundener und neutraler Xbox den Aufbau für **Freilauf** bestätigen und die Aufnahme starten. In der Automatik stellt der Proxi Richtung und Tastgrad selbst ein. Der Motor läuft rund sechs Sekunden, maximal etwa sieben Sekunden. Erst nach dem Stopp den Aufbau für **Last** herstellen und separat bestätigen. **Last · Motor starten** bewegt den Roboter auf dem Boden. Strecke und Auslauf freihalten. Es gibt während des Prüfablaufs keine Hindernis- oder Kantenerkennung. Das Gerät kann Freilauf und Last nicht selbst unterscheiden.
-3. In der Automatik stoppen **Abbrechen**, B, ein Eingriff per Xbox oder der Wechsel des Reiters den Antrieb. Die Firmware prüft fortlaufend die Verbindung, die Freigabe und das Zeitlimit. Ohne regelmäßige Rückmeldung des Dashboards stoppt der Lauf nach rund 0,8 Sekunden. Im manuellen Modus übernimmt die Xbox den Antrieb. Dann zum Stoppen loslassen oder B drücken. Die Messung akzeptiert einen ruhenden zweiten Motor und eine Abweichung von höchstens zehn Prozentpunkten vom Ziel.
-4. Bei einer Abtastlücke, einem Sensorüberlauf oder abweichender Ansteuerung verwirft die Firmware den Block. Eine verlorene BLE-Nachricht lässt sich während derselben Verbindung aus dem RAM nachfordern. Nach einem Verbindungsabbruch bleiben bereits vollständig gespeicherte Aufnahmen auf dem Mac.
-5. Die Messreihe wird unter `messungen/fft/` abgelegt. **Laden** öffnet eine vorhandene `session.json`. **Exportieren** legt zusätzlich eine Kopie samt Diagrammansicht an. Für eine andere Richtung oder Leistung eine neue Reihe beginnen. Aussagekräftiger wird der Vergleich mit mehreren Wiederholungen pro Zustand.
-
-### Ergebnisse lesen
-
-- **DC-Δ** zeigt die Veränderung des Mittelwerts gegenüber dem Stillstand. Bei XYZ kombiniert ist das die Länge der Differenz beider Mittelwertvektoren. Eine Änderung der Blickrichtung kann ebenfalls einen großen Wert verursachen.
-- **AC-RMS** misst die Stärke der Schwankungen nach Abzug des Mittelwerts in µT oder mg. Bei XYZ kombiniert fließen die drei Achsen quadratisch ein. Die Anzeige Last gegenüber Freilauf ist die Differenz der beiden RMS-Werte.
-- **Peak und Amplitude** benennen die stärkste Frequenz im ausgewählten Bereich und ihre Spitzenamplitude. Eine Spitze allein belegt keine Ursache. Erscheint sie auch in der Beschleunigung, ist eine mechanische Kopplung plausibel. Bleibt sie im Stillstand erhalten, zuerst Umgebungsquellen oder die Elektronik prüfen.
-- **Rohfeld** zeigt die unveränderten Magnetfeldachsen im Roboterkoordinatensystem. **Korrigiertes Feld** zeigt den Eingang des Kursfilters mit den gerade aktiven Korrekturen. Bei konstanter PWM kann die Korrektur vor allem den Mittelwert verschieben, obwohl das Wechselanteilspektrum ähnlich bleibt.
-- **XYZ kombiniert** bildet für jede Frequenz die Wurzel der Summe der quadrierten Achsenamplituden. **Betrag** berechnet zunächst den Feldbetrag je Zeitpunkt und transformiert dann diese Folge. Besonders bei Drehungen lohnt es sich, beide Darstellungen zu vergleichen. Bei Last kann eine Körperrotation im Erdmagnetfeld wie eine magnetische Störung aussehen.
-
-### Abtastung und Grenzen
-
-Die Firmware fordert beim LSM303AGR 100 Hz an und wartet für die Aufnahme auf das Datenbereit-Bit im Magnetometer-Statusregister. Die Zeitstempel erfassen den Zeitpunkt des Auslesens dieses Bits. 512 aufeinanderfolgende Proben entsprechen nominell 5,12 Sekunden und etwa 0,195 Hz Frequenzraster. Die tatsächliche Rate ergibt sich aus der Zeit zwischen erster und letzter Probe. Der Sensor läuft mit eigenem Takt. Der Beschleunigungssensor wird in demselben Durchlauf abgefragt, jedoch ohne garantierte Phasensynchronität. Die normale Kursschätzung läuft weiter mit etwa 20 Hz.
-
-Der micro:bit berechnet für Rohfeld und korrigiertes Feld je Achse eine 512-Punkt-FFT mit Mittelwertabzug und periodischem Hann-Fenster. Die Spitzenamplituden sind einseitig und für den Fenstergewinn normiert. Die Firmware meldet den stärksten kombinierten Peak bis zur Abtastrate geteilt durch vier. Der Mac prüft die Werte gegen eine eigene NumPy-FFT. Die Rohpakete enthalten Messkennung, Index und CRC32. Im Export stehen die Zeitreihen je Zustand, die vollständigen Spektren, `vergleich.csv` mit Kennzahlen im Standardbereich und `session.json` mit Aufnahmeparametern.
-
-Mit aktivierter Offsetkorrektur gibt [ST für den LSM303AGR, Tabelle 10](https://www.st.com/resource/en/datasheet/lsm303agr.pdf) eine nominelle Bandbreite von einem Viertel der Datenrate an. Daher ist der Standardbereich ungefähr 0 bis 25 Hz. **Bis Nyquist** erweitert ihn auf etwa 50 Hz. Dort ist mit einer Dämpfung zu rechnen. Höhere Frequenzen können als niedrigere Frequenzen erscheinen. Mit diesem Sensor lässt sich die 1-kHz-Motor-PWM nicht direkt auflösen. Das Dashboard aktiviert keine automatischen Sperrfilter.
-
-### Klangwerkstatt
-
-Beim Start steht der Softwarepegel auf 100 %. Der Regler verändert das Pulsverhältnis der einzelnen Töne bis höchstens 50 % und verwendet eine nichtlineare Kennlinie. 100 % am Regler entspricht der maximalen vorgesehenen Ansteuerung. Die tatsächliche Lautstärke hängt auch von Frequenz, Gehäuse und Lautsprecher ab. [micro:bit erklärt die PWM-Tonerzeugung](https://support.microbit.org/support/solutions/articles/19000125291-how-the-micro-bit-produces-sound-via-pwm).
-
-Im Reiter **Klang** einen Sound auswählen, mit **Am Mac anhören** testen und den Regler mit **Pegel übernehmen** an den Proxi senden. Bei abweichendem Reglerwert lässt sich der neue Pegel auch direkt mit der Spieltaste übernehmen. Der gewählte Klang wird nach Bestätigung des Pegels abgespielt. Hörproben funktionieren bei verbundener, ruhender Xbox. Ab Build 33 funktionieren Hörprobe und IR-Umschaltung auch während der Anzeige H. Es dürfen weder Automatik noch Kalibrierung laufen. Das Dashboard ändert die Systemlautstärke des Mac nicht. Die Einstellung am Proxi gilt bis zum Neustart. **0 % schaltet auch Warnsignale stumm.** Während FFT-Aufnahme und Motorfeldmessung bleiben die Töne aus.
-
-Die vier Gamepad-Tasten spielen **Frage & Antwort** (A), **Klick** (B), **Pixeltriller** (X) und **Radar** (Y). Die Hörprobe enthält außerdem die Motive für Start, Kopplung, Verbindung, Trennung, Fehler, Kalibrierung und Erfolg. Die digitale Vorschau wird aus den gleichen C-Tonfolgen erzeugt, ohne die Gehäuseakustik nachzubilden.
-
-```bash
-.venv/bin/python tools/proxi_sounds.py Proxi-Klangprobe.wav
-```
+The magnetic record `mag_cal/profile1` stores static and motor parameters with a checksum. The older v3 profile can be imported. In the export, `raw` is the measured field, `used` is the filter input and `static` is recalculated with the current static profile. Magnetic components are in µT and acceleration in mg.

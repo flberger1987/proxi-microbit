@@ -1,73 +1,117 @@
-# ProxiMicro · Kosmos Proxi mit micro:bit V2
+# ProxiMicro
 
-Die Zephyr-Firmware steuert Geh- und Drehmotor des Hexapods per BLE-Gamepad. Die CHERRY KW 7100 MINI BT und das Telemetrie-Dashboard können jeweils einen eigenen BLE-Kanal nutzen. Der Proxi meldet sich am Mac als **Ozzy**. Die automatische Navigation kombiniert zwei IR-Reflexionssensoren mit Beschleunigungssensor und Kompass.
+Zephyr firmware and a desktop dashboard for the **KOSMOS Proxi 620585** hexapod and BBC micro:bit V2. The robot advertises as **Ozzy**. It can connect to an Xbox BLE controller, a CHERRY keyboard and a telemetry client at the same time.
 
-**Build 1.0.0-ble.38** wurde für `bbc_microbit_v2` gebaut. Die Tests umfassen das Gerät im Stillstand und den virtuellen Proxi. Die reale Bremsstrecke und die Entfernungskennlinien sind noch zu vermessen.
+The firmware drives separate walking and turning motors. Two front IR receivers and a tilt-compensated compass support local navigation and heading-controlled dances. The desktop application provides live readings, calibration, radar replay, sound previews and a virtual robot.
 
-## Start
+**Current firmware** · `1.0.0-ble.43` for `bbc_microbit_v2`. The dashboard includes English and German. The instructions below use the English labels.
 
-Der Proxi wartet vor der Eingabefreigabe auf einen gültigen HID-Bericht, versucht auch die gespeicherte Xbox-Adresse direkt und unterstützt das gezielte Erneuern eines fehlenden Xbox-Schlüssels. Bei `HID: Xbox key missing` im USB-Protokoll kann nach Rückkehr zum Herz innerhalb von 90 Sekunden ein zweiter langer Druck auf A ausschließlich die betroffene Kopplung entfernen und neu aufbauen. Bei bestehender Verbindung trennt ein langer Druck auf A das Gamepad.
+## Start with the virtual robot
 
-1. Im Projektverzeichnis mit `./imu_orientation/firmware/build_ncs.sh` kompilieren. Das Skript überprüft Größe, Startadressen, Versionskennung und HEX-Inhalt. Es programmiert kein Gerät.
-2. Für den ersten Hardwaretest die Beine frei bewegen lassen und die Front beim Einschalten etwa zwei Sekunden freihalten. Nach einem Wechsel auf diese Firmware **B drei Sekunden halten** und den ausgeschalteten Antrieb während der Kalibrierung ruhig um alle drei Achsen drehen. Nach etwa 30 Sekunden zeigt ein Haken eine gespeicherte Kalibrierung an. Ein X meldet unzureichende Achsenabdeckung oder einen Speicherfehler. Alte Kalibrierdaten der Version 2 werden wegen der geänderten Offsetkorrektur ignoriert.
-3. Am micro:bit **A eine Sekunde halten**. Während der Punkt kreist, am eingeschalteten Xbox-Controller die Pair-Taste bis zum schnellen Blinken halten. Sticks, Trigger und Steuerkreuz in Ruheposition lassen. Zum Test die grüne A-Taste am Controller kurz drücken und loslassen. Die Augen bestätigen einen gültigen HID-Eingabebericht. [Pairing und Fehlersuche](docs/hardware/xbox-controller-ble-hid.md)
-4. Für das Dashboard `./start_dashboard.sh` aus dem Projektverzeichnis ausführen. Der Reiter **IR · P12** zeigt die Rohreflexion im Normalbetrieb und führt im Messmodus durch den [Vergleich der Modulationsfrequenzen](docs/hardware/kosmos-proxi.md#einschwingzeit-und-modulation-an-p12).
+Run these commands from the repository root on macOS. The simulator uses a host C compiler, Bash and Python 3.12. The dashboard uses PyQt6, pyqtgraph and qasync.
 
-| Eingabe | Funktion |
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r tools/requirements.txt -r tests/requirements.txt
+./start_dashboard.sh --virtual-proxi
+```
+
+Choose **English** or **Deutsch** in the top-right menu. The default is German. The application remembers the selection on this Mac through Qt settings. Changing language keeps the connection, current tab, recordings and control values intact. BLE commands, filenames and CSV field names remain stable across languages.
+
+1. Choose **Right clear** and click **Explore**. **IR radar** shows the map available to the controller. **Test area** shows the simulated obstacles and the actual path in the model. The firmware receives sensor readings only.
+2. Use **Pause**, **+ 50 ms** and **Resume** to inspect a decision. **Reset** or changing the scene resets the virtual robot and ends any active recording. **Stop** presses the simulated micro:bit B button.
+3. Try **Full scan** with **Turn motor jammed**. The drive should stop and stay blocked until you clear the fault and explicitly restart.
+4. Compare **Wall** and **Dark wall**. A weak return can lead to contact. Compare the IR map with the contact count and the path in **Test area**.
+
+The virtual robot runs application firmware with simulated BLE, HID reports, motion, ADC, IMU, PWM, flash and time. Simulation does not scan for nearby devices. Hardware timing, radio reliability, foot slip, stopping distance and the optical properties of real surfaces still need physical testing.
+
+| Run from the repository root | Use |
 |---|---|
-| Nur A beim Einschalten bis zum I halten | P12-Messmodus ohne Antrieb starten. Ohne Taste neu starten für den normalen Betrieb |
-| Teilen / Menü zweimal | Tanzfolge wechseln / starten. Einmal Menü während eines Tanzes stoppt. |
-| Linker oder rechter Stick vertikal | Vorwärts und rückwärts, links hat Vorrang |
-| LT / RT | Nach links / rechts drehen |
-| Steuerkreuz ↑ | Automatik im Stillstand starten oder nach einer Blockade bzw. einem Rundscan neu prüfen |
-| View halten und Steuerkreuz ↑ drücken | 360°-Rundscan mit Drehmotor, ohne Vortrieb. Am Ende hält Proxi in der Ausgangsrichtung an |
-| Steuerkreuz links / rechts / unten | Während der Kurshaltung 90° links / rechts oder 180° drehen und erneut prüfen |
-| Stick vertikal oder Trigger | Manuelle Steuerung übernehmen |
-| B am micro:bit, LB + RB oder beide Sticktasten | Bewegung und Automatik stoppen. Erneute Freigabe über Neutralstellung |
-| A eine Sekunde | Im Leerlauf koppeln, während der Suche abbrechen, bei Verbindung trennen |
-| A + B fünf Sekunden im Leerlauf | Alle von dieser Version erkannten Gamepad-Kopplungen löschen |
+| `./start_dashboard.sh --virtual-proxi` | Interactive robot, controls, faults and simulated firmware |
+| `./start_dashboard.sh --radar-demo` | Eight navigation scenarios, replay and decision timeline |
+| `./start_dashboard.sh --demo` | Offline P12 step-response and modulation experiment |
+| `./start_dashboard.sh --mag-demo` | Compass and motor compensation with the firmware filter |
+| `./start_dashboard.sh --fft-demo` | Magnetic spectra at rest, with no load and under load |
+| `./start_dashboard.sh` | Connect to a real Ozzy over BLE |
+| `.venv/bin/python tools/telemetry_receiver.py` | Console telemetry |
 
-Bei über 750 ms ohne neuen Motorbefehl wird der letzte Bewegungsbefehl zurückgesetzt. Die Automatik erzeugt eigene Befehle und endet bei erkanntem Verbindungsverlust oder bei über 250 ms ohne gültigen Kurs- oder IR-Wert. Bei einem Controller, der nur Änderungen sendet, kann der Zeitablauf auch eine gehaltene Stickposition stoppen. Das ist am konkreten Modell zu prüfen.
+## Using the real robot
 
-## Xbox und CHERRY
+**Check the stop controls first.** For initial pairing and bench work, secure the body on a stand with the legs free. For navigation and heading-controlled dances, use a level floor with space all around. Keep stairs, edges, people and loose cables out of the path. Proxi has no rear or drop-off sensors. Manual motion does not include automatic collision avoidance.
 
-Bei gespeichertem Xbox-Profil den Controller normal einschalten. **H** bedeutet, dass die Verschlüsselung steht und noch der erste passende Eingabebericht fehlt. Die Augen bestätigen einen gültigen Bericht. Der Reiter **Eingaben** trennt Suche, Funkverbindung, Verschlüsselung und Eingabebereitschaft.
+1. Start without holding either board button. Leave the visor clear during startup. If the board needs firmware, see [Build and update](#build-and-update).
+2. Connect with `./start_dashboard.sh`. Check the compass, both IR channels and the data rate in **Live**. If the compass has no valid profile, follow the [calibration procedure](docs/hardware/kosmos-proxi.md#compass-calibration).
+3. [Pair the Xbox controller or CHERRY keyboard](docs/hardware/xbox-controller-ble-hid.md). **H** means that the Xbox input channel is subscribed and the first valid report is pending. With the controls neutral, tap the green Xbox A button and release it. Check **Inputs** for both links.
+4. Test **B on the micro:bit** before running the robot on the floor. The Xbox B button plays a click. It is not the board stop button.
 
-Für die erste Kopplung der **CHERRY KW 7100 MINI BT** zweimal kurz A am micro:bit tippen. Bei **K** auf der CHERRY Fn und die Taste eines freien Kanals F1–F3 fünf Sekunden halten. Den sechsstelligen Code auf der CHERRY eingeben und Enter drücken. Jede Ziffer steht 1,6 Sekunden. Die Anzeige wiederholt sich nach einer Pause von 2,5 Sekunden, solange die Kopplung offen ist. Bei gespeichertem Profil den Proxi-Kanal wählen. Esc drücken und loslassen. Im Reiter **Eingaben** die Zahl gültiger Berichte und die Freigabe prüfen. Mit Pfeiltasten oder Q/W, A, S, D bewegt sich Proxi in kurzen Schritten. Build 35 verwendet dafür 88 % PWM und mit Option 68 %. Die Bewegung endet beim Loslassen oder spätestens nach etwa einer halben Sekunde. Leertaste oder Esc stoppen ebenfalls. Vor dem Schreiben am Mac den Tastaturkanal wechseln. [Anleitung und Tastenbelegung](docs/hardware/xbox-controller-ble-hid.md#cherry-kw-7100-mini-bt-und-xbox-gleichzeitig)
+| Control | Action |
+|---|---|
+| Hold board A for about 1 s | Start gamepad pairing when idle, cancel the scan or disconnect the gamepad |
+| Double-tap board A | Search for a CHERRY keyboard |
+| Hold board B for 3 s | Begin compass calibration with the drive locked |
+| Hold only board A at power-up until I appears | Enter the motor-disabled P12 measurement mode |
+| Either vertical stick | Walk forwards or backwards. The left stick has priority |
+| LT / RT | Turn left / right |
+| D-pad up | Begin navigation from rest or retry after a block or survey |
+| Hold View and press D-pad up | Survey 360° in place and stop near the starting heading |
+| D-pad left / right / down during heading hold | Turn 90° left / 90° right / 180° and check the new path |
+| Move a stick vertically or use a trigger | Take over from autonomous navigation |
+| Share / double-tap Menu | Cycle the three standalone dances / start the selected routine |
+| Board B, LB + RB, or both stick buttons | Stop drive and navigation. Release controls to re-enable |
+| Hold board A + B for 5 s while idle | Clear all gamepad bonds recognized by this firmware. Use only for an intentional reset |
 
-## Tanzmodus
+### Navigation and radar
 
-Ab Build 42 stehen im Reiter **Tanz** zusätzlich **Freilauf**, **Kehrtwende** und **Zielkurs** zur Wahl. Der Proxi regelt den Winkel und spielt die Melodie selbst. Während der echten Fahrt bleibt der Mac stumm. Die Stereofassung ist über Vorschau und Simulation verfügbar. Mit verbundener, ruhender Xbox **Am Proxi starten** anklicken und bei freier Fläche bestätigen. Alternativ zweimal Menü an der Xbox drücken. **Vorschau am Mac** bewegt den Roboter nicht. Der Reiter muss geöffnet bleiben. Der Mac speichert die Messwerte unter `messungen/tanz/`. Für die Drehregelung ist Bodenkontakt nötig. Vorne mindestens 40 cm sowie nach hinten und zu Kanten ausreichend Platz lassen. Für einen Test ohne Hardware im virtuellen Dashboard **Freie Fläche** auswählen und **Virtuell starten** drücken.
+The local planner makes decisions on the robot. The **IR radar** tab displays and records them. A disconnected dashboard can leave autonomous navigation running. Loss of the gamepad stops it.
 
-### Drei eigenständige Folgen
+Proxi starts with a slow probe. At an obstacle it checks seven bearings from −60° through +60° and can expand the search to 18 sectors of 20°. After each turn it waits for the robot to settle and takes four fresh measurement pairs. A passage needs at least three adjacent stable clear sectors. Proxi checks the centre again before advancing.
 
-Mit **Teilen** zwischen Pendel, Doppelbeat und Orbit wechseln. Alternativ im Reiter **Tanz** eine Folge auswählen. Den Start im Dashboard bestätigen oder **zweimal Menü ☰ innerhalb von 0,6 Sekunden** an der Xbox drücken. Build 38 spielt 19 bis 21 Sekunden pro Folge. Pendel bleibt auf der Stelle und benötigt mehr als 25 cm Platz. Doppelbeat und Orbit enthalten jeweils zwei kurze Schrittpaare vor und zurück und erfordern vor beiden Sensoren mindestens 40 cm freien Raum. Hinten hat der Proxi keine Sensoren. Hinter ihm Platz lassen, Sticks und Trigger loslassen und Abstand zu Kanten halten. Zum Stoppen einmal Menü, **B am micro:bit** oder im Dashboard **Tanz stoppen** drücken. Die lokale Vorschau spielt Musik und LED-Bilder am Mac. Die sechs Motoraufnahmen lassen sich dabei zuschalten. [Anleitung und alle Choreografien](docs/hardware/tanzmodus.md)
+Red means at most 25 cm, amber means caution and green means at least 40 cm. Grey means unknown. The two bright squares show the latest front readings. Positive angles point left. **Heading up** follows the robot. A previous scan may remain visible for orientation while moving. A new search starts with an empty map. A star marks a distance limit. A dark or angled obstacle can also produce a weak echo.
 
-## Infrarot im Dashboard
+Stale sensors, a stalled turn, a timeout or a failed search can block the drive. Check the reason, inspect the path, then use D-pad up to retry. **Export** saves a PNG, `radar.json` and sector CSV data in `messungen/radar/`. Use **Load** to replay a recording and **Decision** to jump to a decision.
 
-**Live** und **IR · P12 → Live-Signal** zeigen je Sensor den Reflexionspegel in mV und die im Proxi gefilterte Entfernung in cm. Ein Stern kennzeichnet die Messgrenze der aktiven Kurve. Ein Strich steht für einen fehlenden oder veralteten Abstand. Der cm-Wert ist unabhängig vom manuell eingegebenen Abstand der Messreihe.
+### Measurements, sound and dance
 
-**IR · P12 → Live-Signal** ist die freie Messreihe. Beliebigen Abstand in Zentimetern eingeben und **Pegel speichern** drücken. Pro Klick werden die beiden angezeigten Reflexionen und die ADC-Daten des jüngsten Messpaars sofort in einer CSV unter `messungen/ir/` abgelegt. Abstand und Reihenfolge sind frei. Weitere Klicks am gleichen Abstand liefern Wiederholungen. **Kurve anpassen** zeichnet erst auf Wunsch je eine Kurve für links und rechts. **Laden** öffnet eine frühere CSV. **Neue Reihe** lässt die bisherige Datei auf dem Mac.
+- [IR, compass, motor field and FFT](docs/hardware/kosmos-proxi.md) covers wiring, calibration, reference measurements and limits. **IR · P12 → Live signal** saves one pair at a time. Fit both curves, test them in RAM and verify independent distances before saving permanently.
+- [Controller pairing and recovery](docs/hardware/xbox-controller-ble-hid.md) covers BLE profiles, keyboard shortcuts, the first input report and targeted recovery of a missing key.
+- [Dance and heading control](docs/hardware/dance.md) covers all five routines and the single-turn command. **Preview on Mac** leaves the drive off. **Start on Proxi** requires confirmation and can move the robot. During real motion the robot plays the melody and the Mac stays silent.
+- **Sound** sets the speaker volume for the current boot. At 0% even alerts are silent. Use **● REC** to record telemetry. The dashboard logs telemetry at about 20 Hz and marks stale readings with `heading_stale` and `ir_stale`. The analysis tab reads existing `*_telemetrie.csv` files.
 
-**Kurven auf den Proxi übertragen.** Eine passende CSV unter **IR · P12 → Live-Signal → Laden** öffnen oder eine neue Reihe mit **Kurve anpassen** auswerten. Im Stillstand **Auf Proxi testen** wählen. Das aktiviert beide Tabellen und den zugehörigen Pulsmodus im RAM. Nach einer Gegenprobe **Dauerhaft speichern** wählen. Die Anzeige nennt Bereich und Speicherstatus. Build 34 unterstützt bis zu 3.600 mV und verwendet die Kennlinien auch für die Navigation. Eine solche Tabelle enthält je Sensor 17 Stützstellen. Eine Messung am oberen Entfernungsende kann ebenso für ein schwaches Echo stehen.
+The dashboard, probes and simulations share file formats. Keep personal sessions under `messungen/`. Build directories, caches, captures and device backups are ignored by Git. The six processed motor samples and two stereo tracks in `tools/assets/` are runtime resources for previews.
 
-**Live** und **IR · P12 → Live-Signal** bieten die vier Verfahren direkt an. Im Stillstand eine Taste anklicken. Die grüne Markierung folgt der Bestätigung des Geräts. Jeweils ein oder vier Pulse mit 200 oder 800 µs Wartezeit pro Phase stehen zur Wahl. Beide LEDs schalten gemeinsam. Für einen Vergleich die Karte entfernen, etwa zwei Sekunden warten und **Leerwert merken** drücken. Dann dieselbe Karte im gleichen Abstand einsetzen und Δ links und rechts vergleichen. Für jeden Modus einen eigenen Leerwert aufnehmen. Ein Wechsel speichert nichts im Flash. Die Testwerte bleiben im Dashboard bis zum Trennen der Verbindung.
+## Build and update
 
-**IR · P12 → Geräteprofil · 10–55 cm** bietet im Normalbetrieb vier Pulsverfahren und eine geführte Aufnahme beider Kennlinien. Die Auswahl ist erst nach der Rückmeldung vom Gerät aktiv. Messpunkte, Gegenprobe, RAM-Test und dauerhaftes Speichern sind getrennte Schritte. Für einzelne präzise Frequenzen im P12-Messmodus mit gedrücktem A einschalten. [Anleitung für die IR-Kennlinien](docs/hardware/kosmos-proxi.md#ir-kalibrierung-und-modulation)
+The tested setup uses nRF Connect SDK 3.4.2, Zephyr 4.4.2 and Zephyr SDK 1.0.1. Install `west` and `intelhex` in the NCS Python environment. Override `ZEPHYR_BASE`, `ZEPHYR_SDK_INSTALL_DIR` and `NCS_VENV` if your SDK is elsewhere. The script defaults to `~/ncs/v3.4.2/zephyr`, `~/ncs/toolchains/zephyr-sdk-1.0.1` and `~/ncs/.venv`.
 
-## Virtueller Proxi
+```bash
+./imu_orientation/firmware/build_ncs.sh
+```
 
-Auf dem eingerichteten Mac im Projektordner `./start_dashboard.sh --virtual-proxi` ausführen. Beim ersten Start aus einer Kopie die Python-Umgebung wie unter „Bauen und prüfen“ einrichten. Ein C-Compiler und POSIX-Threads werden benötigt. Die Simulation startet einen lokalen Prozess ohne Bluetooth-Scan und ohne Hardwarezugriff. Alle Zustände liegen in dessen RAM. Das Schließen beendet ihn.
+This builds the custom bootloader and both application images, then checks addresses, sizes, version markers and HEX contents. It does not write to a device. The compact profile uses LTO and Zephyr’s experimental split Bluetooth controller. See the [radio timer workaround](docs/hardware/xbox-controller-ble-hid.md#radio-and-reset-diagnostics) before changing SDK versions.
 
-1. **Rechts frei** wählen und **Erkunden** drücken. Der Reiter **IR-Radar** zeigt die Messungen und die ausgewählte Lücke. Im Reiter **Testfeld** sind die Hindernisse, der tatsächliche Weg im Modell und beide IR-Werte zu sehen. Die Firmware erhält keine Modellkoordinaten.
-2. **Pause** hält die virtuelle Zeit an. Mit **+ 50 ms** jeweils einen Messzeitraum weitergehen. **Weiter** setzt die Zeit mit dem eingestellten Faktor 1× bis 8× fort. Die Zeitbeschleunigung hängt von der Leistung des Mac ab. **Stopp** betätigt den virtuellen Taster B. **Neu** oder ein Wechsel des Testfelds setzt den virtuellen Proxi zurück und beendet eine laufende Aufnahme.
-3. **Rundscan** löst View + ↑ aus. Dabei dreht der Roboter ohne Vortrieb. Während der Drehung **Drehmotor blockiert** einstellen. Proxi sollte den fehlenden Fortschritt erkennen, die PWM auf null setzen und blockiert bleiben. Nach dem Aufheben der Störung bewusst neu starten.
-4. Zum Vergleich zwischen **Controller getrennt** und **Telemetrie getrennt** umschalten. Der Verlust des Gamepads beendet die Automatik. Bei Verlust des Dashboards kann der Proxi autonom weiterlaufen. Die Position im Testfeld bleibt als unabhängige Gegenprobe verfügbar.
-5. Mit **Wand** und **Dunkle Wand** unter sonst gleichen Bedingungen testen. Der zweite Fall ist ein absichtlicher Grenzfall. Ein schwaches Echo kann einen Kontakt verursachen. Die Kontaktzahl und der tatsächliche Weg stehen in der Statuszeile. Die synthetische Umgebung ersetzt keine Messung der realen IR-Kennlinie.
+Images are under `imu_orientation/firmware/build/ncs/`. Use `proxi-initial.hex` only for a blank board. It contains the bootloader and slot A. For an update, disconnect the controller, close the dashboard, stop all motion and check the active slot. Choose the **inactive** slot’s `zephyr/zephyr.bin`. The two binaries have different link addresses.
 
-**Modellannahmen.** Das C-Programm führt die Firmware-Threads nacheinander bis zum nächsten Wartepunkt aus. Ein virtueller Zeitgeber weckt sie passend zur Verzögerung, Priorität und Warteschlange auf. Simuliert werden Xbox-HID-Berichte, BLE-Ereignisse und NUS-Pakete, ADC mit Hell-Dunkel-Abtastung an P12, IMU, PWM, Lautsprecher und Flash. Die Wirkung der beiden Motoren folgt einem verzögerten Modell. Für den Kollisionskörper gelten 80 mm Radius, für die beiden Sichtachsen ±3° und für die dunkle Wand 3,5 % der normalen Reflexion. Das sind Testannahmen. Simulierte CPU- und Stackwerte sind keine Messungen auf dem Gerät. Der Ablauf deckt deterministische Reihenfolgen ab. Interrupt-Timing, elektrische Lasten, reale Funkstörungen und der separate P12-Hochgeschwindigkeitsmodus bleiben Hardwaretests vorbehalten.
+```bash
+.venv/bin/python tools/ota_upload.py --status
+.venv/bin/python tools/ota_upload.py --backup
+# Example only when slot A is active
+.venv/bin/python tools/ota_upload.py imu_orientation/firmware/build/ncs/B/zephyr/zephyr.bin
+```
 
-### Automatische Tests
+The uploader checks the active slot and the image reset vector. `--resume BLOCK` uses the checkpoint confirmed by the device. After reset the last full 128-block checkpoint or completed final block determines the resume position. Without a matching checkpoint, start a new transfer. The legacy `build_flash.sh` requires a separate Zephyr workspace. Its `flash` command erases the entire chip, including bonds, profiles and settings.
+
+| Flash addresses, end exclusive | Purpose | Size |
+|---|---|---:|
+| `0x00000–0x02000` | Bootloader | 8 KiB |
+| `0x02000–0x3F000` | Slot A | 244 KiB |
+| `0x3F000–0x7C000` | Slot B | 244 KiB |
+| `0x7C000–0x7D000` | Boot control | 4 KiB |
+| `0x7D000–0x7E000` | OTA checkpoint | 4 KiB |
+| `0x7E000–0x80000` | Settings and bonds | 8 KiB |
+
+**Security boundary.** Use a controlled environment. The Nordic UART Service accepts dashboard commands and updates without separate sender authentication. Xbox pairing protects the controller link only. A CRC checks integrity in transit. Signed images and authenticated write access are still needed for a shared or untrusted environment.
+
+## Tests
 
 ```bash
 ./tests/run.sh
@@ -76,90 +120,21 @@ Auf dem eingerichteten Mac im Projektordner `./start_dashboard.sh --virtual-prox
 .venv/bin/python tests/hardware_check.py
 ```
 
-Der letzte Befehl läuft standardmäßig am virtuellen Proxi. Für eine Prüfung am echten, stillstehenden Proxi das Dashboard schließen, den Controller trennen, die Firmware normal starten und `.venv/bin/python tests/hardware_check.py --device "<BLE-ID>"` verwenden. Der Test liest Version, IRADC, Telemetrie und Radar über drei Sekunden. Er sendet keine Fahr- oder Updatebefehle. Bei aktivem Antrieb oder fehlenden Sensordaten bricht er mit einer Fehlermeldung ab.
+Host tests require a compiler with AddressSanitizer and UndefinedBehaviorSanitizer. `hardware_check.py` defaults to simulation. To check a stationary physical unit, disconnect its controller, close the dashboard and pass `--device "<BLE-ID>"`. It reads version, IR, telemetry and radar, and aborts on motion or missing readings.
 
-Nach dem NCS-Build auf macOS können zusätzlich die beiden erzeugten Slotdateien durch den echten Uploader in ein temporäres Flash-Abbild übertragen und die Testabdeckung gemessen werden. Diese Befehle programmieren kein Gerät.
+After the NCS build on macOS, use Xcode’s LLVM tools and coverage.py for the image and coverage checks.
 
 ```bash
-uv pip install --python .venv/bin/python -r tests/requirements.txt
 .venv/bin/python tests/check_images.py
 .venv/bin/python tests/check_coverage.py --check
 ```
 
-Die Messung verwendet Xcodes LLVM-Werkzeuge und coverage.py. Die Ergebnisse liegen unter `build/coverage/`. `--check` prüft die Zeilenabdeckung mit 80 % für Firmware und Telemetrie sowie 95 % für `nav_core.c`, `autonomous_nav.c` und `motor_driver.c`. Fehlende ARM-Module zählen mit null Treffern. Der separate Bootloader und SDK-Code gehören nicht zum Nenner. Die Analyse ist eine Hostmessung. Die 4.096 reproduzierbaren Zufallsfälle in `tests/test_terrain.c` prüfen den Planer anhand unabhängiger Sektordaten bis zur ersten Freigabe oder zum Halt. Die vollständige Kette prüft `tests/test_virtual.py` mit ausgewählten geometrischen Testfeldern.
+The image test uploads both slots into temporary simulated flash. The coverage check writes `build/coverage/` and enforces 80% line coverage for firmware and telemetry and 95% for `nav_core.c`, `autonomous_nav.c` and `motor_driver.c`. Unexecuted application modules count as uncovered. SDK and bootloader code are excluded. The terrain suite tests 4,096 reproducible cases up to the first move or stop.
 
-## Navigation und IR-Radar
+## Maintaining the translations
 
-Ab Build **1.0.0-ble.4** berechnet Proxi die lokale Karte und alle Fahrentscheidungen selbst. Für die Offline-Vorschau mit acht synthetischen Umgebungen und dem C-Code der Firmware genügt auf dem eingerichteten Mac `./start_dashboard.sh --radar-demo`. Mit **Entscheidung** zur ersten Richtungswahl oder zum Stopp springen.
+User-facing text keeps its original source string. Add the other language in `tools/telemetry_gui/locales/en.json` for German sources or `de.json` for English sources. Use `Message` from `tools/display_text.py` for text containing runtime values and `tr(widget, source)` for custom painting. The language-aware Qt controls keep the untranslated message for the next switch. Keep BLE identifiers, stored values, keyboard bindings and CSV fields outside the translation layer. Run `.venv/bin/python -m unittest discover -s tests -p 'test_language.py'` to check both languages.
 
-Auf dem echten Proxi ohne gedrückte Taste starten, den Kompass kalibrieren und die Stoppfunktion prüfen. Auf einem beaufsichtigten, ebenen Boden mit Platz für die Beine zunächst nur **View + ↑** testen. Unter `./start_dashboard.sh` den Reiter **IR-Radar** öffnen. Das Dashboard liest die Karte und steuert keine Motoren. **B am micro:bit** stoppt die Bewegung. Die Xbox-Taste B spielt einen Klang ab.
+## License
 
-- Bei freier Sicht beginnt Proxi mit einem langsamen Probeschritt. An einem Hindernis prüft er sieben Richtungen von −60° bis +60° und erweitert die Suche bei Bedarf auf 18 Sektoren zu je 20°. Nach jeder Drehung wartet er auf Ruhe und vier neue Messpaare. Für die Auswahl eines Durchgangs müssen mindestens drei benachbarte Sektoren stabil und frei erscheinen. Die Mitte wird vor dem Anlaufen erneut geprüft.
-- Rot bedeutet höchstens 25 cm, Gelb Vorsicht und Grün mindestens 40 cm. Grau bleibt unbekannt. Die beiden hellen Quadrate zeigen die aktuellen IR-Werte. Die linke Seite hat positive Winkel. **Fahrtrichtung oben** dreht die Ansicht mit Proxi. Beim Losgehen wird die Karte zur Orientierung noch bis zu zehn Sekunden eingeblendet. Eine neue Suche beginnt mit leeren Sektoren.
-- Bei fehlenden Sensordaten, blockierter Drehung, Zeitüberschreitung oder erfolgloser Suche bleibt Proxi stehen. Ein X signalisiert eine Blockade. Die Begründung steht im Dashboard. Erst nach Kontrolle wieder starten. Den Rundscan beendet Proxi mit einem Haken.
-- **Exportieren** speichert unter `messungen/radar/` die Ansicht als PNG, den Verlauf als `radar.json` und Sektordaten als CSV. Mit **Laden** eine JSON-Aufnahme abspielen. Die Anzeige markiert ausbleibende Live-Daten nach einer Sekunde.
-
-**Grenzen.** Die Entfernungen und die geforderte Lückenbreite sind vorläufig. Der Maximalwert 55 cm kann auch bei schlecht reflektierenden Flächen auftreten. Die beiden Frontsensoren sehen weder nach hinten noch nach unten. Keine Tischkanten, Stufen oder beweglichen Hindernisse im Testfeld. Hinweise zum [Vermessen beider IR-Kanäle](docs/hardware/kosmos-proxi.md) und zu den Störungen durch die Motoren vor dem Fahrtest beachten.
-
-## Magnet-FFT und Klangwerkstatt
-
-Mit `./start_dashboard.sh --fft-demo` die drei Betriebszustände ohne Gerät vergleichen und die Sounds lokal vorhören. Auf dem echten Roboter ohne gedrückte Taste starten und mit `./start_dashboard.sh` verbinden. Der Reiter **Magnet-FFT** vergleicht Stillstand, Freilauf und Last mit 512 Proben je Aufnahme. Die Referenz bleibt motorlos. Für **Freilauf** den Proxi aufbocken und die Beine frei lassen, für **Last** eine ausreichend lange freie Strecke wählen. Nach der Aufbau-Bestätigung und dem jeweiligen Start läuft der gewählte Motor im Automatikmodus etwa sechs Sekunden. Beim Wechsel des Aufbaus die Motoren stillsetzen. Im Reiter **Klang** sind Hörproben bei ruhender Xbox möglich. Für IR und Klang ist bei H keine weitere Eingabe nötig. Für die automatischen Motorprüfungen bei H die grüne Xbox-Taste A einmal antippen. Bei geändertem Pegel kann **Übernehmen & spielen** den Pegel setzen und nach der Bestätigung den ausgewählten Klang abspielen. [Messplan und Auswertung](docs/hardware/kosmos-proxi.md#magnet-fft-und-klang)
-
-## Magnetometer und Motorfeld
-
-`./start_dashboard.sh --mag-demo` führt eine Offline-Simulation mit dem C-Code der Firmware aus. Auf dem echten Gerät die neue Firmware ohne gedrückte Taste starten und mit `./start_dashboard.sh` verbinden. Unter **Magnetometer** lassen sich die 3D-Punktwolke, der Kalibrierungsfortschritt und die Korrekturparameter prüfen.
-
-Zuerst den Kompass kalibrieren. Bei verbundener Xbox und stehenden Motoren gibt es dafür „Antrieb sperren und kalibrieren“. Anschließend einmal eine Neutralstellung senden. Für das Motorfeld den Proxi anschließend verdrehsicher mit frei beweglichen Beinen aufbocken. Unter **Magnetometer → Motorfeld** die gelbe Taste **Aufbau bestätigen** und danach **Automatik starten · Motoren** wählen. Die Firmware durchläuft die 17 Abschnitte selbstständig. Die Xbox bleibt verbunden und unberührt. B am micro:bit oder **Abbrechen** stoppt die Automatik. Der Wechsel auf einen anderen Reiter beendet den Automatiklauf ebenfalls. Bei manueller Steuerung die angezeigte Leistung mit der Xbox einstellen. Seit Build 31 kann ein geprüftes Profil einzelne Richtungen ohne Korrektur belassen. Das Dashboard zeigt die Anzahl korrigierter Richtungen und den Ablehnungsgrund an. Eine unabhängige Gegenprobe und die manuelle Bestätigung gehen dem Speichern voraus. Eine erfolgreiche neue statische Kalibrierung entfernt das ältere Motorprofil. [Anleitung und Qualitätskriterien](docs/hardware/kosmos-proxi.md#magnetometer-und-dynamische-motorkorrektur)
-
-## IR-Test ohne Gerät
-
-`./start_dashboard.sh --demo` startet die offline simulierte Messreihe. Für einen echten Versuch den NCS-Build mit aktivem `PROXI_IR_PROBE` verwenden. Der ältere Buildweg über `build_flash.sh` aktiviert diesen Modus nicht. Der Messmodus verwendet denselben Gerätenamen Ozzy und einen eigenen Protokolltest. Während der Messung das Dashboard oder `./ir-modulation.command` verwenden. Beide Programme teilen sich die Auswertung und das Speicherformat.
-
-## Bauen und prüfen
-
-Die lokale Konfiguration verwendet nRF Connect SDK 3.4.2, Zephyr 4.4.2 und Zephyr SDK 1.0.1. Die Pfade lassen sich mit `ZEPHYR_BASE`, `ZEPHYR_SDK_INSTALL_DIR` und `NCS_VENV` überschreiben. Die NCS-Python-Umgebung benötigt west und intelhex. Das NCS-Profil nutzt Zephyrs Bluetooth Link Layer mit Linkzeitoptimierung. Das installierte SDK kennzeichnet `BT_LL_SW_SPLIT` als experimentell. Der serielle GPIO-Test ist im Normalbetrieb abgeschaltet und für den Prüfstand per CMake-Option `PROXI_MOTOR_TEST` verfügbar.
-
-```bash
-./imu_orientation/firmware/build_ncs.sh
-./tests/run.sh
-# Nur bei einem neuen Checkout die Python-Umgebung einrichten
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -r tools/requirements.txt
-.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
-./ir-modulation.command --demo
-./start_dashboard.sh --demo
-./start_dashboard.sh --radar-demo
-.venv/bin/python tools/sensor_model.py --optimize --plot kurs.png
-.venv/bin/python tools/ir_compare.py simulate --plot ir.png
-```
-
-Der lokale Checkout hat bereits eine eigene `.venv`. Die Simulation lädt die C-Funktionen über eine temporäre dynamische Bibliothek. Für die Hosttests werden ein C-Compiler mit AddressSanitizer und UndefinedBehaviorSanitizer und eine Bash benötigt.
-
-## Flash und Updates
-
-Die erzeugten Dateien liegen unter `imu_orientation/firmware/build/ncs/`. Das kombinierte `proxi-initial.hex` enthält den Bootloader und Slot A für eine Erstinstallation auf einem leeren Board. Es ist kein OTA-Image. Für einen bestehenden Proxi zuerst aktiven Slot und Boot-Metadaten prüfen. Ein pauschales Löschen des Chips entfernt Kalibrierungen, Einstellungen und Kopplungen.
-
-| Flashbereich | Inhalt | Größe |
-|---|---|---:|
-| 0x00000 bis vor 0x02000 | Bootloader | 8 KiB |
-| 0x02000 bis vor 0x3F000 | A | 244 KiB |
-| 0x3F000 bis vor 0x7C000 | B | 244 KiB |
-| 0x7C000 bis vor 0x7D000 | Bootsteuerung | 4 KiB |
-| 0x7D000 bis vor 0x7E000 | OTA-Zwischenstand | 4 KiB |
-| 0x7E000 bis vor 0x80000 | NVS | 8 KiB |
-
-Das ältere `build_flash.sh` setzt einen separaten Zephyr-Workspace voraus. Sein Befehl `flash` löscht den ganzen Chip. Die Slotdateien gehören jeweils an ihre Linkadresse. Vor jedem Update den Controller trennen.
-
-Ab Build 1.0.0-ble.24 prüfen Uploader und Firmware die Slotadresse anhand des Resetvektors. Der Uploader liest den aktiven Slot vor dem Start über VER. Eine Wiederaufnahme mit `--resume BLOCK` verwendet die auf dem Gerät bestätigte Position. Bei einer reinen Funkunterbrechung kann der RAM-Puffer erhalten bleiben. Nach einem Neustart wird ab dem letzten vollständigen Kontrollpunkt von 128 Blöcken oder nach dem letzten vollständig geschriebenen Block fortgesetzt. Ohne passenden Kontrollpunkt muss die Übertragung neu beginnen. Für die Wiederaufnahme sind Firmware und Werkzeug ab Build 24 erforderlich. Frühere Zwischenstände werden nicht übernommen.
-
-**Offen mit hoher Priorität** — Der NUS-Dienst nimmt Befehle und Updates ohne eigene Freigabe des Absenders an. Die CRC erkennt Übertragungsfehler und belegt keine Herkunft. Für den Betrieb außerhalb des Prüfstands sind eine separate Berechtigung für Schreibvorgänge und signierte Firmware vorzusehen. Ein gekoppelter Xbox-Controller schützt den Dashboard-Kanal nicht.
-
-## Sensormodell
-
-Der LSM303AGR hat Beschleunigungssensor und Magnetometer. Die Drehrate wird geschätzt. Die Firmware fordert 100 Hz Sensordatenrate an und verarbeitet alle 50 ms ein Wertepaar. Die Referenz für die Schwerkraft folgt langsamen Lageänderungen. Bei starken Beschleunigungen wird sie beibehalten. Der Kursfilter verbindet das Motorverhalten mit der magnetischen Richtung und verwirft große Abweichungen des Feldbetrags. Gleich starke, aber gedrehte Magnetfelder bleiben eine Fehlerquelle.
-
-Das Dashboard speichert veraltete Messwerte mit den CSV-Kennzeichen `heading_stale` und `ir_stale`. Alle vorhandenen Datenfelder des 36-Byte-Pakets behalten ihre Position. [Pinbelegung, Sensormodell, Messplan und Quellen](docs/hardware/kosmos-proxi.md)
-
-## Lizenz
-
-Apache-2.0
+Apache-2.0.
