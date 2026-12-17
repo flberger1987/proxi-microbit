@@ -19,10 +19,6 @@
 #   ./build_flash.sh bootloader   # Build bootloader only
 #   ./build_flash.sh clean        # Clean build directory
 #
-# Legacy (MCUboot):
-#   ./build_flash.sh mcuboot      # Build with MCUboot (sysbuild)
-#   ./build_flash.sh flash-mcuboot # Flash MCUboot + signed app
-
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -392,44 +388,6 @@ ota_status() {
 }
 
 # =============================================================================
-# Legacy MCUboot Functions
-# =============================================================================
-
-build_mcuboot() {
-    print_info "Building firmware with MCUboot (sysbuild)..."
-    print_warn "This is legacy mode - consider using BLE OTA system instead"
-
-    if [ -f "$ZEPHYR_WORKSPACE/.venv/bin/activate" ]; then
-        source "$ZEPHYR_WORKSPACE/.venv/bin/activate"
-    fi
-
-    source "$ZEPHYR_BASE/zephyr-env.sh"
-
-    west build -b bbc_microbit_v2 -d "$BUILD_DIR/mcuboot_build" --sysbuild "$SCRIPT_DIR" --pristine auto
-
-    print_info "MCUboot build complete"
-}
-
-flash_mcuboot() {
-    print_info "Flashing MCUboot + signed app (legacy mode)..."
-
-    local mcuboot_hex="$BUILD_DIR/mcuboot_build/mcuboot/zephyr/zephyr.hex"
-    local app_hex="$BUILD_DIR/mcuboot_build/firmware/zephyr/zephyr.signed.hex"
-
-    if [ ! -f "$mcuboot_hex" ] || [ ! -f "$app_hex" ]; then
-        print_error "MCUboot build not found. Run: $0 mcuboot"
-        exit 1
-    fi
-
-    pyocd erase -t nrf52833 --chip
-    pyocd flash -t nrf52833 -f 1000000 "$mcuboot_hex"
-    pyocd flash -t nrf52833 -f 1000000 "$app_hex"
-    pyocd reset -t nrf52833
-
-    print_info "MCUboot flash complete"
-}
-
-# =============================================================================
 # Utility Functions
 # =============================================================================
 
@@ -462,10 +420,6 @@ show_usage() {
     echo "  backup        Download current firmware from device"
     echo "  status        Query OTA/device status"
     echo ""
-    echo "Legacy Commands (MCUboot):"
-    echo "  mcuboot       Build with MCUboot (sysbuild)"
-    echo "  flash-mcuboot Flash MCUboot + signed app"
-    echo ""
     echo "Typical Workflow:"
     echo "  1. First time:     $0 flash     (USB cable required)"
     echo "  2. Build changes:  $0           (build only)"
@@ -484,7 +438,10 @@ show_usage() {
 # Main
 # =============================================================================
 
-check_dependencies
+case "${1:-}" in
+    help|--help|-h) show_usage; exit 0 ;;
+    build|bootloader|flash|flash-app|ota|"") check_dependencies ;;
+esac
 
 case "${1:-}" in
     # Build commands
@@ -516,19 +473,6 @@ case "${1:-}" in
         ;;
     status)
         ota_status
-        ;;
-
-    # Legacy MCUboot
-    mcuboot)
-        build_mcuboot
-        ;;
-    flash-mcuboot)
-        flash_mcuboot
-        ;;
-
-    # Help
-    help|--help|-h)
-        show_usage
         ;;
 
     *)

@@ -7,6 +7,11 @@ __pycache__/
 .cache/
 .grepai/
 .claude/
+.ruff_cache/
+.pytest_cache/
+.coverage
+*.profraw
+*.profdata
 
 # IDE
 .vscode/
@@ -38,8 +43,9 @@ __pycache__/
 # Local development environment
 .venv/
 imu_orientation/firmware/.build_number
-messungen/ir/
-messungen/magnetometer/
-messungen/fft/
-messungen/radar/
-messungen/tanz/
+
+# Local sessions and device-specific data
+/messungen/
+*_telemetrie.csv
+*_analysis.png
+imu_data_*.csv
