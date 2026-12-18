@@ -55,7 +55,13 @@ static bool probe_active;
 #endif
 
 /* Embedded version string for OTA tool detection */
-static const char fw_version_marker[] __attribute__((used)) = FW_VERSION_MARKER;
+#ifdef __ELF__
+__attribute__((section(".rodata.proxi_release")))
+#endif
+const struct proxi_release_info proxi_release __attribute__((used)) = {
+        .trace_magic = 0x50580000U ^ BUILD_NUMBER,
+        .marker = FW_VERSION_MARKER,
+};
 
 /* ============================================================================
  * Display Animations
@@ -251,8 +257,8 @@ static const struct mb_image face_smile = MB_IMAGE(
 
 /* Face emoji: Wink (Button B) */
 static const struct mb_image face_wink = MB_IMAGE(
-    { 0, 1, 0, 1, 0 },
     { 0, 1, 0, 0, 0 },
+    { 0, 1, 0, 1, 1 },
     { 0, 0, 0, 0, 0 },
     { 1, 0, 0, 0, 1 },
     { 0, 1, 1, 1, 0 }
@@ -551,11 +557,10 @@ void ota_display_error(void)
  * ============================================================================ */
 
 /* Motor driver maps the commands to 20 + floor(0.8 * command) percent PWM. */
-#define KB_DRIVE_CMD 85  /* 88% duty */
+#define KB_DRIVE_CMD 75  /* 80% duty */
 #define KB_FINE_CMD  60  /* 68% duty */
-#define KB_STEP_MS   450U
+/* Zero when released, otherwise the generation of the accepted key-down. */
 static atomic_t kb_motion;
-static uint32_t kb_started;
 static volatile bool pad_in_use;
 
 bool robot_bench_ready(void)
@@ -585,6 +590,19 @@ static void stop_controller_motion(void)
     autonav_disable();
     yaw_controller_enable(false);
     motor_emergency_stop();
+}
+
+bool robot_begin_update(void)
+{
+    if (kb_pairing() || fft_busy() || mag_training() || sensors_is_calibrating() ||
+        ir_sensors_is_calibrating() ||
+        (robot_get_state() == ROBOT_STATE_PAIRING && !ble_waiting_input()))
+        return false;
+    /* Block new commands before clearing all owners and queued motion. */
+    robot_set_state(ROBOT_STATE_OTA);
+    stop_controller_motion();
+    kb_require_neutral();
+    return true;
 }
 
 bool robot_calibrate_parked(void)
@@ -619,11 +637,15 @@ static void on_controller_input(const struct xbox_input *report)
         if (motor_is_active()) stop_controller_motion();
         return;
     }
-    bool stick_active = hid_apply_deadzone(input.left_stick_y, HID_DEFAULT_DEADZONE) ||
+    bool stick_active = hid_apply_deadzone(input.left_stick_x, HID_DEFAULT_DEADZONE) ||
+                        hid_apply_deadzone(input.right_stick_x, HID_DEFAULT_DEADZONE) ||
+                        hid_apply_deadzone(input.left_stick_y, HID_DEFAULT_DEADZONE) ||
                         hid_apply_deadzone(input.right_stick_y, HID_DEFAULT_DEADZONE);
     bool trigger_active = input.left_trigger > HID_TRIGGER_THRESHOLD ||
                           input.right_trigger > HID_TRIGGER_THRESHOLD;
-    pad_in_use=stick_active || trigger_active || input.dpad!=XBOX_DPAD_NONE;
+    bool moving = stick_active || trigger_active || input.dpad != XBOX_DPAD_NONE;
+    bool xbox = ble_central_is_xbox();
+    pad_in_use = moving || (xbox && (input.buttons & (XBOX_BTN_LB | XBOX_BTN_RB)));
     if (bench_active()) {
         if (pad_in_use || input.buttons)
             stop_controller_motion();
@@ -636,7 +658,7 @@ static void on_controller_input(const struct xbox_input *report)
         return;
     }
     if (!motor_is_active()) {
-        if (!stick_active && !trigger_active && input.dpad == XBOX_DPAD_NONE) {
+        if (!pad_in_use) {
             prev_dpad = input.dpad;
             prev_controller_buttons = input.buttons;
             yaw_controller_enable(true);
@@ -648,9 +670,10 @@ static void on_controller_input(const struct xbox_input *report)
     /* Detect button press edges (just pressed this frame) */
     uint16_t just_pressed = (input.buttons ^ prev_controller_buttons) & input.buttons;
 
-    bool deflected = pad_in_use || hid_apply_deadzone(input.left_stick_x,HID_DEFAULT_DEADZONE) ||
-                     hid_apply_deadzone(input.right_stick_x,HID_DEFAULT_DEADZONE);
-    if (dance_input(input.buttons, just_pressed, deflected)) {
+    /* While the planner owns motion, even a release combined with Menu or
+     * Share must reach the bumper handler instead of arming a dance. */
+    if (dance_input(input.buttons, just_pressed, moving || autonav_is_enabled()) ||
+        (xbox && autonav_bumper_input(input.buttons, just_pressed, moving))) {
         prev_controller_buttons = input.buttons;
         prev_dpad = input.dpad;
         return;
@@ -731,8 +754,11 @@ static void on_controller_input(const struct xbox_input *report)
         return;
     }
 
-    /* Set target yaw rate from triggers (closed-loop control) */
-    yaw_controller_set_triggers(input.left_trigger, input.right_trigger);
+    /* Keep fractional trigger resolution and never add the two turn inputs. */
+    if (trigger_active)
+        yaw_controller_set_triggers(input.left_trigger, input.right_trigger);
+    else
+        yaw_controller_set_target(cmd.angular * (YAW_RATE_MAX / 100.f));
 
     /* When yaw controller is active, zero out angular from HID parser
      * (yaw controller computes angular in motor thread) */
@@ -746,51 +772,110 @@ static void on_controller_input(const struct xbox_input *report)
 
 static void keyboard_release(void)
 {
-    if(!atomic_set(&kb_motion,0))return;
+    if (!atomic_set(&kb_motion, 0))
+        return;
     motor_emergency_stop();
-    if(robot_is_controller_connected())yaw_controller_enable(true);
-    else motor_enable(false);
+    if (robot_is_controller_connected())
+        yaw_controller_enable(true);
+    else
+        motor_enable(false);
 }
+
+static bool keyboard_drive_allowed(void)
+{
+    enum robot_state state = robot_get_state();
+    return (state == ROBOT_STATE_IDLE || state == ROBOT_STATE_CONNECTED) &&
+           !pad_in_use && !button_b_pressed && !kb_block_motion() && kb_status() == KB_READY &&
+           !sensors_is_calibrating() && !mag_training() && !fft_busy() &&
+           !ir_sensors_is_calibrating() && !autonav_is_enabled() && !bench_active() &&
+           !dance_active();
+}
+
+/* Recheck the live interlocks every 50 ms, independent of OS key repeat. */
+static void keyboard_drive_tick(void)
+{
+    uint32_t token = (uint32_t)atomic_get(&kb_motion);
+    if (!token)
+        return;
+    if (keyboard_drive_allowed())
+        motor_keepalive(token);
+    else
+        keyboard_release();
+}
+
 static void on_keyboard_action(int action)
 {
-    if(action==KB_RELEASE || action==KB_LOST){keyboard_release();return;}
+    if (action == KB_RELEASE || action == KB_LOST) {
+        keyboard_release();
+        return;
+    }
     if ((bench_active() || dance_active()) && (action & KB_DIRECTIONS)) {
         stop_controller_motion();
         return;
     }
-    if(action & KB_DIRECTIONS){
-        enum robot_state state=robot_get_state();
-        if((state!=ROBOT_STATE_IDLE && state!=ROBOT_STATE_CONNECTED) ||
-           pad_in_use || button_b_pressed || kb_block_motion() || kb_status()!=KB_READY ||
-           sensors_is_calibrating() || mag_training() || fft_busy() ||
-           ir_sensors_is_calibrating() || autonav_is_enabled())return;
-        /* One bounded movement per physical keydown. A held key never
-         * refreshes the deadline. The motor worker has a separate watchdog. */
+    if (action & KB_DIRECTIONS) {
+        if (!keyboard_drive_allowed())
+            return;
         int speed = (action & KB_FINE) ? KB_FINE_CMD : KB_DRIVE_CMD;
-        struct motor_cmd cmd={0};
-        if(action&KB_FORWARD)cmd.linear=speed;
-        if(action&KB_REVERSE)cmd.linear=-speed;
-        if(action&KB_LEFT)cmd.angular=-speed;
-        if(action&KB_RIGHT)cmd.angular=speed;
+        struct motor_cmd cmd = {0};
+        if (action & KB_FORWARD) cmd.linear = speed;
+        if (action & KB_REVERSE) cmd.linear = -speed;
+        if (action & KB_LEFT) cmd.angular = -speed;
+        if (action & KB_RIGHT) cmd.angular = speed;
         motor_emergency_stop();
         yaw_controller_enable(false);
         motor_enable(true);
-        kb_started=k_uptime_get_32();
-        atomic_set(&kb_motion,1);
-        if(motor_submit(&cmd))stop_controller_motion();
+        if (motor_submit(&cmd)) {
+            stop_controller_motion();
+            return;
+        }
+        atomic_set(&kb_motion, (atomic_val_t)cmd.generation);
         return;
     }
-    if(action==KB_STOP)stop_controller_motion();
-    const char *event=action==KB_STOP?"KBD:STOP\r\n":action==KB_RECORD?"KBD:REC\r\n":"KBD:VIEW\r\n";
-    if(smp_bt_is_connected() && ble_output_is_enabled())bt_nus_send(NULL,event,strlen(event));
+    if (action == KB_STOP)
+        stop_controller_motion();
+    const char *event = action == KB_STOP ? "KBD:STOP\r\n" :
+                        action == KB_RECORD ? "KBD:REC\r\n" : "KBD:VIEW\r\n";
+    if (smp_bt_is_connected() && ble_output_is_enabled())
+        bt_nus_send(NULL, event, strlen(event));
 }
 static atomic_t keyboard_request;
+static atomic_t pair_request;
+
+bool robot_request_pairing(char device)
+{
+    return (device == 'K' || device == 'X') && atomic_cas(&pair_request, 0, device);
+}
+
+/* Never run Bluetooth discovery or motor shutdown from the GATT callback. */
+static __attribute__((noinline)) bool pair_from_dashboard(char device)
+{
+    int8_t walk, turn;
+    motor_get_duty(&walk, &turn);
+    if (!robot_bench_ready() || walk || turn || autonav_is_enabled() || dance_active() ||
+        fft_busy() || mag_training() || bench_active() || !ble_stationary_tools_allowed())
+        return false;
+    if (device == 'X') {
+        if (robot_get_state() != ROBOT_STATE_IDLE || ble_central_scan_xbox())
+            return false;
+    } else {
+        if (kb_status() == KB_READY || kb_pair())
+            return false;
+        ble_prioritize_keyboard();
+    }
+    stop_controller_motion();
+    kb_require_neutral();
+    audio_play(SOUND_PAIRING_START);
+    return true;
+}
+
 static uint32_t first_tap;
 static bool tap_armed;
 static struct ble_central_callbacks central_callbacks = {
     .connected = on_controller_connected,
     .disconnected = on_controller_disconnected,
     .input_received = on_controller_input,
+    .invalid_input = stop_controller_motion,
 };
 
 /* ============================================================================
@@ -891,14 +976,13 @@ static int calibration_animation_frame = 0;
  * Main Function
  * ============================================================================ */
 
-int main(void)
+__attribute__((noinline)) int main(void)
 {
     reset_trace_start();
+    boot_point_record(BOOT_MAIN);
     int ret;
 
-    printk("Kosmos Proxi / micro:bit V2\n"
-           "A hold: pair controller, double A: keyboard. B: stop, hold B: compass.\n"
-           "D-pad: explore or turn. View+Up: survey. Share: dance, Menu x2: start.\n");
+    printk("Proxi / micro:bit V2. B: stop.\n");
 
     /* Initialize boot control subsystem */
     ret = boot_control_init();
@@ -928,17 +1012,7 @@ int main(void)
         return -ENODEV;
     }
 
-    /* Display firmware version as scrolling text */
-    {
-        /* fw_version_marker is "FWVER=1.0.0-ble.N" - skip the "FWVER=" prefix for display */
-        const char *ver_display = fw_version_marker + 6;  /* Skip "FWVER=" */
-        /* Scroll version string across display (500ms per frame) */
-        mb_display_print(disp, MB_DISPLAY_MODE_SCROLL, 500, "%s", ver_display);
-        /* Wait for scroll to complete (~500ms per character + some extra) */
-        k_msleep(strlen(ver_display) * 500 + 1000);
-    }
-
-    /* Check for boot fallback condition */
+    /* Preserve the warning delay only for an actual fallback. */
     {
         uint8_t fallback = boot_control_get_fallback_reason();
         if (fallback != BOOT_FALLBACK_NONE) {
@@ -957,11 +1031,7 @@ int main(void)
                     reason_str = "Unknown";
                     break;
             }
-            printk("\n");
-            printk("!!! BOOT FALLBACK WARNING !!!\n");
-            printk("Reason: %s\n", reason_str);
-            printk("Running from fallback slot\n");
-            printk("\n");
+            printk("BOOT FALLBACK: %s\n", reason_str);
 
             /* Display error X for 2 seconds */
             mb_display_image(disp, MB_DISPLAY_MODE_SINGLE, 2000, &img_error, 1);
@@ -1064,18 +1134,16 @@ int main(void)
     /* Confirm successful boot (resets boot_count for fallback detection) */
     ret = boot_control_confirm_boot();
     if (ret == 0) {
-        printk("Boot confirmed successfully\n");
+        boot_point_record(BOOT_READY);
     } else {
         printk("WARNING: Boot confirmation failed (err %d)\n", ret);
     }
 
-    /* Show startup checkmark briefly */
-    mb_display_image(disp, MB_DISPLAY_MODE_SINGLE, 1000, &img_check, 1);
-    k_msleep(1000);
-
-    /* Initial display state - heart animation */
-    robot_set_state(ROBOT_STATE_IDLE);
-    update_display_for_state(ROBOT_STATE_IDLE);
+    /* The display driver scrolls asynchronously. Reserve only the idle
+     * screen for the checkmark and short build label, in 50 ms ticks. */
+    const unsigned int label_ticks = 5 * (FW_BUILD_DIGITS + 1);
+    unsigned int startup_ticks = 6 + label_ticks;
+    mb_display_image(disp, MB_DISPLAY_MODE_SINGLE, 300, &img_check, 1);
 
     /* Play startup sound */
     audio_play(SOUND_STARTUP);
@@ -1088,6 +1156,15 @@ int main(void)
     /* Main loop - monitor state and handle long press */
     while (1) {
         k_msleep(50);
+        if (startup_ticks)
+            --startup_ticks;
+
+        int device = atomic_set(&pair_request, 0);
+        if (device && smp_bt_is_connected() && ble_output_is_enabled()) {
+            bool accepted = pair_from_dashboard(device);
+            const char *reply = accepted ? "PAIR:OK\r\n" : "PAIR:BUSY\r\n";
+            bt_nus_send(NULL, reply, strlen(reply));
+        }
 
         if(atomic_cas(&keyboard_request,1,0) && robot_get_state()!=ROBOT_STATE_OTA &&
            !sensors_is_calibrating() && !fft_busy() && !mag_training()){
@@ -1104,9 +1181,7 @@ int main(void)
         kb_tick();
         bench_tick();
         uint32_t dance_led = dance_tick();
-        if(atomic_get(&kb_motion) && (k_uptime_get_32()-kb_started>=KB_STEP_MS ||
-            kb_status()!=KB_READY || robot_get_state()==ROBOT_STATE_OTA ||
-            sensors_is_calibrating() || fft_busy() || mag_training()))keyboard_release();
+        keyboard_drive_tick();
         /* Holding both from idle is a deliberate gamepad reset. Suppress
          * both single-button actions until both buttons have been released. */
         static bool combo, combo_done;
@@ -1211,8 +1286,11 @@ int main(void)
                                       autonav_get_state() : AUTONAV_DISABLED;
         if ((halt_state==AUTONAV_BLOCKED || halt_state==AUTONAV_SURVEYED) && !sensors_is_calibrating()) {
             if (halt_state!=last_halt) {
-                const struct mb_image *icon=halt_state==AUTONAV_BLOCKED ? &img_error : &img_check;
-                mb_display_image(disp,MB_DISPLAY_MODE_SINGLE,SYS_FOREVER_MS,icon,1);
+                if (halt_state == AUTONAV_BLOCKED)
+                    mb_display_print(disp, MB_DISPLAY_MODE_SINGLE, SYS_FOREVER_MS, "%c",
+                                     autonav_stop_symbol());
+                else
+                    mb_display_image(disp, MB_DISPLAY_MODE_SINGLE, SYS_FOREVER_MS, &img_check, 1);
                 current_display_state=-1;
             }
         } else if (!sensors_is_calibrating() && state != ROBOT_STATE_OTA && !update_emoji_flash()) {
@@ -1223,9 +1301,12 @@ int main(void)
             }
 
             /* Update display based on robot state (only if not blanked by prox blink) */
-            if (show_display) {
+            if (state != ROBOT_STATE_IDLE)
+                startup_ticks = 0;
+            if (show_display && !startup_ticks)
                 update_display_for_state(state);
-            }
+            else if (startup_ticks == label_ticks)
+                mb_display_print(disp, MB_DISPLAY_MODE_SCROLL, 250, "%s", FW_BUILD_LABEL);
         }
 
         last_halt=halt_state;

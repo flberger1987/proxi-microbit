@@ -1,6 +1,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #ifndef PROXI_RESET_TRACE_H
 #define PROXI_RESET_TRACE_H
+#include <stdint.h>
+#include <stddef.h>
+
+enum boot_point { BOOT_MAIN, BOOT_ADV, BOOT_READY, BOOT_LINK, BOOT_NOTIFY, BOOT_VER };
+void boot_point_record(enum boot_point point);
+int boot_report(char *out, size_t capacity);
+
 #ifdef CONFIG_SOC_NRF52833
 void reset_trace_start(void);
 unsigned reset_boots(void);

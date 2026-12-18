@@ -5,6 +5,7 @@ placeholders only after choosing the language, including nested messages.
 """
 
 import json
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -36,7 +37,10 @@ def render(value, language):
         return str(value)
     key = value.strip()
     translated = catalog(language).get(key)
-    return value.replace(key, translated, 1) if translated is not None else value
+    result = value.replace(key, translated, 1) if translated is not None else value
+    if sys.platform == "win32" and (translated is not None or key in catalog("en")):
+        result = result.replace("Mac", "PC")
+    return result
 
 
 class Reading(str):

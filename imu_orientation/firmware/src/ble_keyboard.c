@@ -40,6 +40,12 @@ static bool valid_addr(const bt_addr_le_t *addr) { return !bt_addr_le_eq(addr, B
 int kb_status(void) { return atomic_get(&kb_phase); }
 unsigned kb_reports(void) { return (unsigned)atomic_get(&kb_packets); }
 unsigned kb_rejected(void) { return (unsigned)atomic_get(&kb_invalid); }
+static atomic_t kb_reset;
+void kb_require_neutral(void)
+{
+    atomic_set(&kb_neutral, 0);
+    atomic_set(&kb_reset, 1);
+}
 bool kb_activated(void) { return atomic_get(&kb_neutral) != 0; }
 int kb_error(void) { return atomic_get(&kb_last_error); }
 int kb_display_code(void) { return atomic_get(&kb_code) - 1; }
@@ -125,11 +131,17 @@ static uint8_t kb_notify(struct bt_conn *c, struct bt_gatt_subscribe_params *p, 
     if (c != kb_conn || kb_status() == KB_CLOSING)
         return BT_GATT_ITER_STOP;
     if (!data) {
+        if (kb_action)
+            kb_action(KB_LOST);
         kb_fail(-ENOTCONN);
         return BT_GATT_ITER_STOP;
     }
     if (kb_status() != KB_READY || robot_get_state() == ROBOT_STATE_OTA)
         return BT_GATT_ITER_CONTINUE;
+    /* Only the HID receive path mutates the decoder. A held key cannot
+     * cause motion when an upload is aborted. */
+    if (atomic_set(&kb_reset, 0))
+        keys = (struct kb_keys){0};
     int a = kb_decode(&keys, data, len, input_id);
     atomic_set(&kb_length, len);
     if (a < 0)
@@ -423,8 +435,10 @@ static void kb_seen(const bt_addr_le_t *addr, int8_t rssi, uint8_t type, struct 
         return;
     }
     kb_due = k_uptime_get_32() + 10000;
+    /* Request 600 ms link supervision so sudden radio loss is detected
+     * promptly even when the keyboard sends no reports for a held key. */
     int rc =
-        bt_conn_le_create(addr, BT_CONN_LE_CREATE_CONN, BT_LE_CONN_PARAM(24, 24, 0, 400), &kb_conn);
+        bt_conn_le_create(addr, BT_CONN_LE_CREATE_CONN, BT_LE_CONN_PARAM(24, 24, 0, 60), &kb_conn);
     if (rc)
         kb_fail(rc);
 }

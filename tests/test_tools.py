@@ -63,6 +63,15 @@ class Packets(unittest.TestCase):
             summarize(args.csv)
             self.assertEqual(output.getvalue().count("+0.000 mV"), 2)
 
+    def test_motor_display_shows_duty_not_raw_command(self):
+        app = QApplication.instance() or QApplication([])
+        widget = TelemetryDashboard(BLEReceiver())
+        self.addCleanup(widget.close)
+        for command, expected in ((75, 80), (60, 68), (0, 0), (15, 0), (100, 100)):
+            widget.motors.update_motors(command, -command)
+            self.assertEqual((widget.motors.linear, widget.motors.angular), (expected, -expected))
+        app.processEvents()
+
     def test_gui_and_csv(self):
         app = QApplication.instance() or QApplication([])
         widget = TelemetryDashboard(BLEReceiver())

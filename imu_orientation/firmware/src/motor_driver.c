@@ -65,7 +65,8 @@ static volatile bool motors_enabled = false;
 static bool driver_ready;
 static atomic_t pwm_pair;
 static K_MUTEX_DEFINE(output_lock);
-static uint32_t generation;
+static uint32_t generation, last_command;
+#define MOTOR_WATCHDOG_MS 750U
 
 /* Current motor command (for telemetry) */
 static volatile int8_t current_cmd_linear = 0;
@@ -211,7 +212,7 @@ static void motor_thread_fn(void *p1, void *p2, void *p3)
     struct motor_cmd cmd;
     int16_t current_linear = 0;
     int16_t current_angular = 0;
-    uint32_t last_command = 0, seen = 0;
+    uint32_t seen = 0;
     int ret;
 
     while (1) {
@@ -243,7 +244,7 @@ static void motor_thread_fn(void *p1, void *p2, void *p3)
         }
 
         /* Stop on stale motion commands, including a stalled navigation thread. */
-        if (motors_enabled && k_uptime_get_32() - last_command > 750 &&
+        if (motors_enabled && k_uptime_get_32() - last_command > MOTOR_WATCHDOG_MS &&
             (current_linear || current_angular || yaw_controller_get_target() != 0.0f)) {
             current_linear = current_angular = 0;
             yaw_controller_reset();
@@ -354,10 +355,25 @@ int motor_submit(struct motor_cmd *cmd)
     return err;
 }
 
+/* HID keyboards can send only the press and release. Keep the current
+ * command alive without queuing a copy that could race a stop. A delayed
+ * refresh cannot revive a stopped motor or extend a different generation. */
+void motor_keepalive(uint32_t command_generation)
+{
+    k_mutex_lock(&output_lock, K_FOREVER);
+    uint32_t now = k_uptime_get_32();
+    if (motors_enabled && command_generation == generation &&
+        now - last_command <= MOTOR_WATCHDOG_MS)
+        last_command = now;
+    k_mutex_unlock(&output_lock);
+}
+
 /* Stop even if the worker has been suspended or just dequeued a command. */
 static void halt_locked(void)
 {
-    ++generation;
+    /* Reserve zero for inactive holders, even at counter wrap. */
+    if (++generation == 0)
+        ++generation;
     k_msgq_purge(&motor_cmd_q);
     stop_all_motors();
     current_cmd_linear = current_cmd_angular = 0;
@@ -380,7 +396,7 @@ bool motor_is_active(void)
 void motor_enable(bool enable)
 {
     k_mutex_lock(&output_lock, K_FOREVER);
-    motors_enabled = enable && driver_ready;
+    motors_enabled = enable && driver_ready && robot_get_state() != ROBOT_STATE_OTA;
     if (!motors_enabled) halt_locked();
     k_mutex_unlock(&output_lock);
 }

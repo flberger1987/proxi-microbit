@@ -228,38 +228,16 @@ void hid_input_to_motor_cmd(const struct xbox_input *input, struct motor_cmd *cm
         return;
     }
 
-    /* Apply deadzone to sticks */
-    int16_t left_y = hid_apply_deadzone(input->left_stick_y, HID_DEFAULT_DEADZONE);
-    int16_t right_y = hid_apply_deadzone(input->right_stick_y, HID_DEFAULT_DEADZONE);
-
-    /*
-     * Control mapping (Proxi Robot):
-     * - Left stick Y  → Forward/backward (linear velocity)
-     * - Right stick Y → Also forward/backward (can use either)
-     * - L2 trigger    → Turn LEFT (angular velocity negative)
-     * - R2 trigger    → Turn RIGHT (angular velocity positive)
-     *
-     * Note: Y-axis is typically inverted on controllers (up = negative value)
-     */
-
-    /* Use the left stick when both are active */
-    int32_t linear;
-    if (left_y != 0 || right_y == 0) {
-        linear = -left_y;  /* Invert Y axis: push up = forward */
-    } else {
-        linear = -right_y;
-    }
-
-    /* Scale from stick range (-32768 to 32767) to motor range (-100 to 100) */
-    linear = (linear * 100) / 32767;
-
-    /*
-     * Triggers for rotation:
-     * - L2 (left trigger)  → Turn LEFT  (negative angular)
-     * - R2 (right trigger) → Turn RIGHT (positive angular)
-     * Triggers are 0-1023 (or 0-255 for some controllers)
-     */
-    int32_t angular = 0;
+    /* Each axis can be driven by either stick. Resolve conflicts per axis
+     * so one stick can walk while the other turns. Forward is negative Y. */
+    int16_t x = hid_apply_deadzone(input->left_stick_x, HID_DEFAULT_DEADZONE);
+    int16_t y = hid_apply_deadzone(input->left_stick_y, HID_DEFAULT_DEADZONE);
+    if (!x)
+        x = hid_apply_deadzone(input->right_stick_x, HID_DEFAULT_DEADZONE);
+    if (!y)
+        y = hid_apply_deadzone(input->right_stick_y, HID_DEFAULT_DEADZONE);
+    int32_t linear = -(int32_t)y * 100 / 32767;
+    int32_t angular = (int32_t)x * 100 / 32767;
 
     /* Both parsers provide 10-bit trigger values */
     int32_t lt = input->left_trigger;

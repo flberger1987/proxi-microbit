@@ -7,8 +7,7 @@ import ctypes as ct
 import json
 from pathlib import Path
 import struct
-import subprocess
-import tempfile
+import native
 import zlib
 
 import numpy as np
@@ -34,7 +33,7 @@ REASONS = (
     "Controller oder Profil gewechselt",
     "Abtastrate unplausibel",
 )
-ROOT = Path(__file__).resolve().parents[1] / "messungen" / "fft"
+ROOT = native.DATA / "messungen" / "fft"
 COLUMNS = (
     "us",
     "raw_x_mG",
@@ -317,67 +316,50 @@ def new_folder(demo):
 
 def demo_records():
     """Deterministic synthetic motion. Compute both embedded FFTs with the C source."""
-    src = Path(__file__).resolve().parents[1] / "imu_orientation/firmware/src"
 
     class Result(ct.Structure):
         _fields_ = [("rms", ct.c_float), ("peak", ct.c_float), ("bin", ct.c_uint16)]
 
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "spectrum.so"
-        subprocess.run(
-            [
-                "cc",
-                "-O2",
-                "-std=c11",
-                "-shared",
-                "-fPIC",
-                str(src / "mag_fft.c"),
-                "-lm",
-                "-o",
-                str(path),
-            ],
-            check=True,
+    fft = native.library("spectrum").fft_analyze
+    fft.argtypes = [ct.c_void_p, ct.c_bool, ct.POINTER(Result)]
+    fft.restype = None
+    records = {}
+    rng = np.random.default_rng(312)
+    for scene in range(3):
+        t = np.arange(N) / 100
+        x = np.tile(np.array([210.0, -45.0, 435.0]), (N, 1)) + rng.normal(0, 2.1, (N, 3))
+        a = np.tile(np.array([0.0, 0.0, 1000.0]), (N, 1)) + rng.normal(0, 3, (N, 3))
+        pwm = np.zeros((N, 2))
+        if scene:
+            w = 2 * np.pi * (1.37 if scene == 1 else 1.17) * t
+            ripple = np.sin(w * 5)
+            pwm[:, 0] = 60 + np.rint(2 * ripple)
+            a[:, 1] += np.sin(w) * (12 if scene == 1 else 67)
+            x[:, 0] += pwm[:, 0] * 0.78 + (4 if scene == 1 else 21) * np.sin(w)
+            x[:, 1] += (7 if scene == 1 else 13) * ripple + scene * 7
+            x[:, 2] += (2 if scene == 1 else 6) * np.sin(2 * w)
+        x[:, 2] += 2 * np.sin(t * 2 * np.pi * 12.5)
+        used = x.copy()
+        used[:, 0] -= 0.78 * pwm[:, 0]
+        values = np.rint(np.column_stack([t * 1e6, x, used, a, pwm])).astype(np.int64)
+        packed = b"".join(struct.pack("<I9hbb", *row) for row in values)
+        block = ct.create_string_buffer(packed)
+        meta = dict(
+            id=scene + 1,
+            scene=scene,
+            direction=0,
+            phase=4,
+            reason=0,
+            count=N,
+            span=int(values[-1, 0]),
+            target=60,
+            flags=3,
+            profile=123,
         )
-        fft = ct.CDLL(str(path)).fft_analyze
-        fft.argtypes = [ct.c_void_p, ct.c_bool, ct.POINTER(Result)]
-        fft.restype = None
-        records = {}
-        rng = np.random.default_rng(312)
-        for scene in range(3):
-            t = np.arange(N) / 100
-            x = np.tile(np.array([210.0, -45.0, 435.0]), (N, 1)) + rng.normal(0, 2.1, (N, 3))
-            a = np.tile(np.array([0.0, 0.0, 1000.0]), (N, 1)) + rng.normal(0, 3, (N, 3))
-            pwm = np.zeros((N, 2))
-            if scene:
-                w = 2 * np.pi * (1.37 if scene == 1 else 1.17) * t
-                ripple = np.sin(w * 5)
-                pwm[:, 0] = 60 + np.rint(2 * ripple)
-                a[:, 1] += np.sin(w) * (12 if scene == 1 else 67)
-                x[:, 0] += pwm[:, 0] * 0.78 + (4 if scene == 1 else 21) * np.sin(w)
-                x[:, 1] += (7 if scene == 1 else 13) * ripple + scene * 7
-                x[:, 2] += (2 if scene == 1 else 6) * np.sin(2 * w)
-            x[:, 2] += 2 * np.sin(t * 2 * np.pi * 12.5)
-            used = x.copy()
-            used[:, 0] -= 0.78 * pwm[:, 0]
-            values = np.rint(np.column_stack([t * 1e6, x, used, a, pwm])).astype(np.int64)
-            packed = b"".join(struct.pack("<I9hbb", *row) for row in values)
-            block = ct.create_string_buffer(packed)
-            meta = dict(
-                id=scene + 1,
-                scene=scene,
-                direction=0,
-                phase=4,
-                reason=0,
-                count=N,
-                span=int(values[-1, 0]),
-                target=60,
-                flags=3,
-                profile=123,
-            )
-            for i, key in enumerate(("raw", "used")):
-                out = Result()
-                fft(block, bool(i), ct.byref(out))
-                for attr in ("rms", "peak", "bin"):
-                    meta[key + "_" + attr] = getattr(out, attr)
-            records[scene] = Record(meta, values)
-        return records
+        for i, key in enumerate(("raw", "used")):
+            out = Result()
+            fft(block, bool(i), ct.byref(out))
+            for attr in ("rms", "peak", "bin"):
+                meta[key + "_" + attr] = getattr(out, attr)
+        records[scene] = Record(meta, values)
+    return records

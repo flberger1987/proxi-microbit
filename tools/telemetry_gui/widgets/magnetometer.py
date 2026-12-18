@@ -9,6 +9,7 @@ import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
+import native
 
 import numpy as np
 import pyqtgraph as pg
@@ -38,7 +39,7 @@ from ..i18n import Button, CheckBox, Label, Plot, tr
 from .bench import BenchSession
 
 GREEN, AMBER, BLUE, DIM = "#55e2ad", "#ffae6c", "#80b9ff", "#9aaebe"
-ROOT = Path(__file__).resolve().parents[3] / "messungen" / "magnetometer"
+ROOT = native.DATA / "messungen" / "magnetometer"
 STATES = {
     State.IDLE: "Bereit",
     State.CAL: "Kalibrierung läuft",
@@ -90,17 +91,7 @@ def label(text="", color=DIM, size=13, bold=False):
 def button(text, fn, primary=False):
     b = Button(text)
     b.setMinimumHeight(33)
-    b.setStyleSheet(
-        "QPushButton {border-radius:5px; padding: 6px 12px; font-size:13px;"
-        + (
-            "background:#55e2ad;color:#081c1b;font-weight:bold;"
-            if primary
-            else "background:#24323d;color:#e1ebf3;"
-        )
-        + "} QPushButton:hover {background:#387d69;color:white;}"
-        "QPushButton:checked {background:#204537;color:#71f7c5;}"
-        "QPushButton:disabled {background:#1b222a;color:#788593;}"
-    )
+    b.setProperty("primary",primary)
     b.clicked.connect(fn)
     return b
 
@@ -219,11 +210,11 @@ class MagnetometerWidget(QWidget):
         self.cloud_points = deque(maxlen=600)
         self.frozen = False
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
         head = QHBoxLayout()
         self.title = label("Magnetometer", "#ebf2fa", 22, True)
-        head.addWidget(self.title)
+        self.title.hide()
         self.status = label("Warte auf Ozzy")
         head.addWidget(self.status, 1)
         self.export = button("CSV speichern", self.save)

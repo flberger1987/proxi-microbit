@@ -20,10 +20,19 @@
 /* Protocol constants */
 #define OTA_MAGIC           0xF0        /* First byte of OTA packets */
 #define OTA_BLOCK_SIZE      224         /* Data bytes per block */
+#define OTA_WRITE_DEFAULT   256U
+#ifdef CONFIG_SOC_FLASH_NRF_RADIO_SYNC_TICKER
+#define OTA_WRITE_MAX       512U
+#else
+#define OTA_WRITE_MAX       OTA_WRITE_DEFAULT
+#endif
+#define OTA_RX_WINDOW       8          /* In-flight DATA packets, advertised in VER */
 #define OTA_MAX_PACKET      244         /* Max BLE packet (MTU - overhead) */
 
 /* OTA Commands (Host → Device) */
-#define OTA_CMD_INIT        0x01        /* Start OTA: size(4), crc32(4), version(16) */
+#define OTA_CMD_INIT        0x01        /* size(4), CRC(4), version(16), optional LE batch(2) */
+#define OTA_CMD_STAGE       0x0A        /* Check image, leave inactive slot unbootable */
+#define OTA_CMD_TEST        0x09        /* Check a DATA-shaped RAM probe only */
 #define OTA_CMD_DATA        0x02        /* Data block: block_num(2), crc16(2), data(224) */
 #define OTA_CMD_QUERY       0x03        /* Query status for resume */
 #define OTA_CMD_ABORT       0x04        /* Abort current OTA */
@@ -33,8 +42,10 @@
 #define OTA_CMD_BACKUP_ACK  0x07        /* Acknowledge backup block received */
 
 /* OTA Responses (Device → Host) */
+#define OTA_RESP_STAGED     0x0A        /* Image verified. Activation requires explicit resume. */
 #define OTA_RESP_OK         0x00        /* Generic success */
 #define OTA_RESP_READY      0x01        /* Ready for transfer (with status) */
+#define OTA_RESP_TEST       0x09        /* Probe reply, never a firmware ACK */
 #define OTA_RESP_ACK        0x02        /* Block received OK: block_num(2) */
 #define OTA_RESP_NAK        0x03        /* Block CRC failed: block_num(2), error(1) */
 #define OTA_RESP_STATUS     0x04        /* Current status (for resume) */

@@ -2,46 +2,51 @@
 Log Analysis Widget - Analyze recorded telemetry CSV files.
 """
 
+from html import escape
 from pathlib import Path
 
 import matplotlib
+import numpy as np
+from dance_sync import duty
 import pandas as pd
-from display_text import Message, joined
+from display_text import Message, Reading
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont
+from matplotlib.ticker import FuncFormatter
+from PyQt6.QtCore import Qt, QSignalBlocker
 from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QSplitter,
+    QFrame,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from ..theme import symbol
 from ..i18n import Button, Combo, Group, Label, tr
 
-# Hacker Green accent
-ACCENT_GREEN = '#00ff41'
+# Plot palette
+ACCENT = "#5ce2bc"
 
 # Dark theme for matplotlib
 DARK_STYLE = {
-    'figure.facecolor': '#0d0d0d',
-    'axes.facecolor': '#1a1a1a',
-    'axes.edgecolor': '#888888',      # Light gray border
-    'axes.labelcolor': '#aaaaaa',     # Light gray labels
-    'axes.titlecolor': '#00ff41',     # Hacker green
-    'xtick.color': '#aaaaaa',         # Light gray ticks
-    'ytick.color': '#aaaaaa',         # Light gray ticks
-    'xtick.labelcolor': '#aaaaaa',    # Light gray tick labels
-    'ytick.labelcolor': '#aaaaaa',    # Light gray tick labels
-    'text.color': '#cccccc',
-    'grid.color': '#2a2a2a',
-    'grid.alpha': 0.5,
-    'legend.facecolor': '#1a1a1a',
-    'legend.edgecolor': '#888888',    # Light gray legend border
-    'legend.labelcolor': '#cccccc',
+    "figure.facecolor": "#0b1118",
+    "axes.facecolor": "#121e29",
+    "axes.edgecolor": "#415467",  # Light gray border
+    "axes.labelcolor": "#a3b6c8",  # Light gray labels
+    "axes.titlecolor": "#5ce2bc",
+    "xtick.color": "#a3b6c8",  # Light gray ticks
+    "ytick.color": "#a3b6c8",  # Light gray ticks
+    "xtick.labelcolor": "#a3b6c8",  # Light gray tick labels
+    "ytick.labelcolor": "#a3b6c8",  # Light gray tick labels
+    "text.color": "#c5d3e2",
+    "grid.color": "#293c4c",
+    "grid.alpha": 0.5,
+    "legend.facecolor": "#121e29",
+    "legend.edgecolor": "#415467",  # Light gray legend border
+    "legend.labelcolor": "#c5d3e2",
 }
 
 
@@ -58,7 +63,7 @@ class LogAnalysisWidget(QWidget):
     def _setup_ui(self):
         """Set up the UI."""
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
 
         # Header with file selection
@@ -70,14 +75,14 @@ class LogAnalysisWidget(QWidget):
 
         # Left: Plots
         plot_widget = QWidget()
-        plot_widget.setStyleSheet("background-color: #0d0d0d;")
+        plot_widget.setStyleSheet("background-color: #0b1118;")
         plot_layout = QVBoxLayout(plot_widget)
         plot_layout.setContentsMargins(0, 0, 0, 0)
 
         # Create matplotlib figure with dark background
-        self.figure = Figure(figsize=(10, 8), dpi=100, facecolor='#0d0d0d')
+        self.figure = Figure(figsize=(10, 8), dpi=100, facecolor="#0b1118")
         self.canvas = FigureCanvas(self.figure)
-        self.canvas.setStyleSheet("background-color: #0d0d0d;")
+        self.canvas.setStyleSheet("background-color: #0b1118;")
         plot_layout.addWidget(self.canvas)
 
         splitter.addWidget(plot_widget)
@@ -91,12 +96,12 @@ class LogAnalysisWidget(QWidget):
         stats_group_layout = QVBoxLayout(stats_group)
         self.stats_text = QTextEdit()
         self.stats_text.setReadOnly(True)
-        self.stats_text.setFont(QFont("Monospace", 9))
+        self.stats_text.setMinimumWidth(196)
         self.stats_text.setStyleSheet("""
             QTextEdit {
-                background-color: #252526;
-                color: #cccccc;
-                border: 1px solid #3c3c3c;
+                background-color: #121e29;
+                color: #c5d3e2;
+                border: 1px solid #223343;
                 border-radius: 5px;
             }
         """)
@@ -104,10 +109,33 @@ class LogAnalysisWidget(QWidget):
         stats_layout.addWidget(stats_group)
 
         splitter.addWidget(stats_widget)
-        splitter.setSizes([800, 200])
+        splitter.setSizes([800, 260])
 
+        self.splitter = splitter
+        splitter.hide()
         layout.addWidget(splitter, 1)
-
+        self.empty = QFrame()
+        self.empty.setObjectName("surface")
+        blank = QVBoxLayout(self.empty)
+        blank.setSpacing(14)
+        blank.addStretch()
+        blank.addWidget(symbol("log", size=40), 0, Qt.AlignmentFlag.AlignCenter)
+        title = Label("Aufnahme auswerten")
+        title.setStyleSheet("font-size:21px;color:#edf4fa;font-weight:600;")
+        blank.addWidget(title, 0, Qt.AlignmentFlag.AlignCenter)
+        self.empty_text = Label()
+        self.empty_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_text.setWordWrap(True)
+        blank.addWidget(self.empty_text)
+        self.open_file = Button("CSV öffnen")
+        self.open_file.setProperty("primary", True)
+        self.open_file.clicked.connect(self._on_browse)
+        blank.addWidget(self.open_file, 0, Qt.AlignmentFlag.AlignCenter)
+        blank.addStretch()
+        layout.addWidget(self.empty, 1)
+        self.empty_text.setText(
+            "Oben eine Aufnahme auswählen oder eine CSV-Datei vom Mac öffnen."
+        )
 
     def _create_header(self) -> QWidget:
         """Create the header with file selection."""
@@ -118,83 +146,26 @@ class LogAnalysisWidget(QWidget):
         # Recent files dropdown
         layout.addWidget(Label("Log File:"))
         self.file_combo = Combo()
-        self.file_combo.setMinimumWidth(400)
-        self.file_combo.setStyleSheet("""
-            QComboBox {
-                background-color: #3c3c3c;
-                border: 1px solid #555555;
-                border-radius: 3px;
-                padding: 5px;
-                color: #cccccc;
-            }
-            QComboBox::drop-down {
-                border: none;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #3c3c3c;
-                color: #cccccc;
-                selection-background-color: #094771;
-            }
-        """)
+        self.file_combo.setMinimumWidth(240)
+        self.file_combo.setSizeAdjustPolicy(
+            Combo.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         self.file_combo.currentIndexChanged.connect(self._on_file_selected)
-        layout.addWidget(self.file_combo)
+        layout.addWidget(self.file_combo, 1)
 
         # Browse button
         browse_btn = Button("Browse...")
-        browse_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #3c3c3c;
-                border: 1px solid #555555;
-                border-radius: 3px;
-                padding: 5px 15px;
-                color: #cccccc;
-            }
-            QPushButton:hover {
-                background-color: #4a4a4a;
-            }
-        """)
         browse_btn.clicked.connect(self._on_browse)
         layout.addWidget(browse_btn)
 
         # Refresh button
         refresh_btn = Button("↻ Refresh")
-        refresh_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #3c3c3c;
-                border: 1px solid #555555;
-                border-radius: 3px;
-                padding: 5px 15px;
-                color: #cccccc;
-            }
-            QPushButton:hover {
-                background-color: #4a4a4a;
-            }
-        """)
         refresh_btn.clicked.connect(self._refresh_file_list)
         layout.addWidget(refresh_btn)
-
-        layout.addStretch()
 
         # Export button
         self.export_btn = Button("📷 Export PNG")
         self.export_btn.setEnabled(False)
-        self.export_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #094771;
-                border: 1px solid #1177bb;
-                border-radius: 3px;
-                padding: 5px 15px;
-                color: #ffffff;
-            }
-            QPushButton:hover {
-                background-color: #0a5a8a;
-            }
-            QPushButton:disabled {
-                background-color: #3c3c3c;
-                border-color: #555555;
-                color: #666666;
-            }
-        """)
         self.export_btn.clicked.connect(self._on_export)
         layout.addWidget(self.export_btn)
 
@@ -220,7 +191,9 @@ class LogAnalysisWidget(QWidget):
                         found_files.add(f)
 
         # Sort by modification time (newest first)
-        sorted_files = sorted(found_files, key=lambda x: x.stat().st_mtime, reverse=True)
+        sorted_files = sorted(
+            found_files, key=lambda x: x.stat().st_mtime, reverse=True
+        )
 
         for f in sorted_files[:20]:  # Limit to 20 most recent
             # Extract timestamp from filename
@@ -234,7 +207,7 @@ class LogAnalysisWidget(QWidget):
             self,
             tr(self, "Select Telemetry Log"),
             str(Path.cwd()),
-            tr(self, "CSV Files (*.csv);;All Files (*)")
+            tr(self, "CSV Files (*.csv);;All Files (*)"),
         )
         if filename:
             self._load_and_analyze(filename)
@@ -257,30 +230,41 @@ class LogAnalysisWidget(QWidget):
             if self.df.empty:
                 raise ValueError("No telemetry samples")
             # Leave gaps in plots and exclude stale observations from statistics.
-            for flag, names in (("heading_stale", ["heading", "yaw_rate"]),
-                                ("ir_stale", ["ir_left_mm", "ir_right_mm"])):
+            for flag, names in (
+                ("heading_stale", ["heading", "yaw_rate"]),
+                ("ir_stale", ["ir_left_mm", "ir_right_mm"]),
+            ):
                 if flag in self.df:
-                    mask = self.df[flag].astype(str).str.lower().isin(["1", "true", "1.0"])
+                    mask = (
+                        self.df[flag].astype(str).str.lower().isin(["1", "true", "1.0"])
+                    )
                     for name in names:
                         if name in self.df:
                             self.df[name] = self.df[name].astype(float).mask(mask)
-            delta = self.df['timestamp_ms'].astype('int64').diff().fillna(0)
-            delta = delta.where(delta >= -2**31, delta + 2**32)
-            self.df['time_s'] = delta.clip(lower=0).cumsum() / 1000
+            delta = self.df["timestamp_ms"].astype("int64").diff().fillna(0)
+            delta = delta.where(delta >= -(2**31), delta + 2**32)
+            self.df["time_s"] = delta.clip(lower=0).cumsum() / 1000
 
             with matplotlib.rc_context(DARK_STYLE):
                 self._update_plots()
             self._update_statistics()
             self._error = None
             self.export_btn.setEnabled(True)
+            self.empty.hide()
+            self.splitter.show()
 
         except Exception as e:
+            self.df = self.current_file = None
+            self.splitter.hide()
+            self.empty.show()
             self._error = Message("Error loading file:\n{}", e)
+            self.empty_text.setText(self._error)
             self.stats_text.setPlainText(tr(self, self._error))
             self.export_btn.setEnabled(False)
 
     def translate_log(self):
         if self._error:
+            self.empty_text.setText(self._error)
             self.stats_text.setPlainText(tr(self, self._error))
         elif self.df is not None:
             with matplotlib.rc_context(DARK_STYLE):
@@ -293,11 +277,25 @@ class LogAnalysisWidget(QWidget):
             return
 
         self.figure.clear()
-        self.figure.set_facecolor('#0d0d0d')
+        self.figure.set_facecolor("#0b1118")
 
         # Filter for autonomous mode
         df = self.df
-        autonav = df[df['nav_state'].isin(['HEADING_HOLD', 'TURNING', 'SCANNING', 'CHECKING', 'SETTLING', 'VERIFYING', 'PROBING', 'BLOCKED', 'SURVEYED'])].copy()
+        autonav = df[
+            df["nav_state"].isin(
+                [
+                    "HEADING_HOLD",
+                    "TURNING",
+                    "SCANNING",
+                    "CHECKING",
+                    "SETTLING",
+                    "VERIFYING",
+                    "PROBING",
+                    "BLOCKED",
+                    "SURVEYED",
+                ]
+            )
+        ].copy()
 
         # Use full data if no autonomous data
         if len(autonav) < 10:
@@ -306,80 +304,157 @@ class LogAnalysisWidget(QWidget):
         else:
             title_suffix = " (Autonomous)"
 
-        time = autonav['time_s']
+        time = autonav["time_s"]
 
         # Create 4 subplots
         axes = self.figure.subplots(4, 1, sharex=True)
-        self.figure.subplots_adjust(hspace=0.3, left=0.08, right=0.95, top=0.93, bottom=0.08)
+        self.figure.subplots_adjust(
+            hspace=0.3, left=0.115, right=0.97, top=0.91, bottom=0.12
+        )
 
         # Title
-        filename = self.current_file.name if self.current_file else "Unknown"
-        self.figure.suptitle(tr(self, Message("Telemetry Analysis: {}{}", filename, title_suffix)),
-                           fontsize=11, color=ACCENT_GREEN)
+        filename = self.current_file.stem if self.current_file else "Unknown"
+        if len(filename) > 42:
+            filename = filename[:39] + "…"
+        self.figure.suptitle(
+            tr(self, Message("Telemetry Analysis: {}{}", filename, title_suffix)),
+            fontsize=10,
+            color=ACCENT,
+        )
 
         # Helper to style axes
         def style_ax(ax):
-            ax.set_facecolor('#1a1a1a')
+            ax.set_facecolor("#121e29")
             for spine in ax.spines.values():
-                spine.set_color('#888888')
-            ax.tick_params(colors='#aaaaaa')
-            ax.xaxis.label.set_color('#aaaaaa')
-            ax.yaxis.label.set_color('#aaaaaa')
+                spine.set_color("#415467")
+            ax.tick_params(colors="#a3b6c8", labelsize=8)
+            ax.yaxis.label.set_size(8)
+            ax.xaxis.label.set_size(8)
+            ax.xaxis.label.set_color("#a3b6c8")
+            ax.yaxis.label.set_color("#a3b6c8")
 
         # Plot 1: Heading vs Target
         ax1 = axes[0]
-        ax1.plot(time, autonav['heading'], '#00ff41', label=tr(self, 'Heading'), linewidth=1)
-        if 'target_heading' in autonav.columns:
-            valid_target = autonav[autonav['target_heading'] >= 0]
-            if len(valid_target) > 0:
-                ax1.plot(valid_target['time_s'], valid_target['target_heading'],
-                        '#ff6666', linestyle='--', label=tr(self, 'Target'), linewidth=1)
-        ax1.set_ylabel(tr(self, 'Heading (°)'))
-        ax1.legend(loc='upper right', fontsize=8, facecolor='#1a1a1a', edgecolor='#888888', labelcolor='#cccccc')
+        actual = autonav["heading"].to_numpy(dtype=float, copy=True)
+        ok = np.isfinite(actual)
+        actual[ok] = np.degrees(np.unwrap(np.radians(actual[ok])))
+        ax1.plot(time, actual, "#5ce2bc", label=tr(self, "Heading"), linewidth=1)
+        ax1.yaxis.set_major_formatter(FuncFormatter(lambda d, _: f"{d % 360:g}"))
+        if "target_heading" in autonav:
+            target = autonav["target_heading"].where(autonav["target_heading"] >= 0)
+            if target.notna().any():
+                projected = actual + (target - actual + 180) % 360 - 180
+                ax1.plot(
+                    time,
+                    projected,
+                    "#ffbf73",
+                    linestyle="--",
+                    label=tr(self, "Target"),
+                    linewidth=1,
+                )
+        ax1.set_ylabel(tr(self, "Heading (°)"))
+        ax1.legend(
+            loc="upper right",
+            fontsize=8,
+            facecolor="#121e29",
+            edgecolor="#415467",
+            labelcolor="#c5d3e2",
+        )
         ax1.grid(True, alpha=0.3)
         style_ax(ax1)
 
         # Plot 2: Heading Error
         ax2 = axes[1]
-        if 'target_heading' in autonav.columns:
-            valid_target = autonav[autonav['target_heading'] >= 0].copy()
-            if len(valid_target) > 0:
-                heading_error = valid_target['heading'] - valid_target['target_heading']
+        if "target_heading" in autonav.columns:
+            if target.notna().any():
+                heading_error = autonav["heading"] - target
                 heading_error = (heading_error + 180) % 360 - 180
-                ax2.plot(valid_target['time_s'], heading_error, '#00ff41', linewidth=1)
-                ax2.axhline(0, color='#ff6666', linestyle='--', linewidth=0.5)
-                ax2.axhline(2, color='#ffaa00', linestyle=':', linewidth=0.5, alpha=0.7)
-                ax2.axhline(-2, color='#ffaa00', linestyle=':', linewidth=0.5, alpha=0.7)
+                ax2.plot(time, heading_error, "#5ce2bc", linewidth=1)
+                ax2.axhline(0, color="#ff6666", linestyle="--", linewidth=0.5)
+                ax2.axhline(2, color="#ffaa00", linestyle=":", linewidth=0.5, alpha=0.7)
+                ax2.axhline(
+                    -2, color="#ffaa00", linestyle=":", linewidth=0.5, alpha=0.7
+                )
 
                 # Add sigma annotation
                 sigma = heading_error.std()
-                ax2.text(0.02, 0.95, f'σ = {sigma:.2f}°',
-                        transform=ax2.transAxes, fontsize=9, color='#cccccc',
-                        verticalalignment='top',
-                        bbox=dict(boxstyle='round', facecolor='#3c3c3c', edgecolor='#888888'))
-        ax2.set_ylabel(tr(self, 'Error (°)'))
-        ax2.set_ylim(-15, 15)
+                if pd.isna(sigma):
+                    sigma = 0.0 if len(heading_error.dropna()) == 1 else float("nan")
+                ax2.text(
+                    0.02,
+                    0.95,
+                    f"σ = {sigma:.2f}°" if pd.notna(sigma) else "σ —",
+                    transform=ax2.transAxes,
+                    fontsize=9,
+                    color="#c5d3e2",
+                    verticalalignment="top",
+                    bbox=dict(
+                        boxstyle="round", facecolor="#223343", edgecolor="#415467"
+                    ),
+                )
+        ax2.set_ylabel(tr(self, "Error (°)"))
+        low, high = ax2.get_ylim()
+        ax2.set_ylim(min(-15, low), max(15, high))
         ax2.grid(True, alpha=0.3)
         style_ax(ax2)
 
         # Plot 3: Motor Angular + Yaw Rate
         ax3 = axes[2]
-        ax3.plot(time, autonav['motor_angular'], '#00cc66', linewidth=1, label=tr(self, 'Motor Angular %'))
-        ax3.plot(time, autonav['yaw_rate'], '#00ff41', linewidth=0.8, alpha=0.7, label=tr(self, 'Yaw Rate °/s'))
-        ax3.axhline(0, color='#ff6666', linestyle='--', linewidth=0.5)
-        ax3.set_ylabel(tr(self, 'Motor % / Rate'))
-        ax3.legend(loc='upper right', fontsize=8, facecolor='#1a1a1a', edgecolor='#888888', labelcolor='#cccccc')
+        ax3.plot(
+            time,
+            autonav["motor_angular"].map(duty, na_action="ignore"),
+            "#78c5ff",
+            linewidth=1,
+            label=tr(self, "Motor Angular %"),
+        )
+        ax3.plot(
+            time,
+            autonav["yaw_rate"],
+            "#5ce2bc",
+            linewidth=0.8,
+            alpha=0.7,
+            label=tr(self, "Yaw Rate °/s"),
+        )
+        ax3.axhline(0, color="#ff6666", linestyle="--", linewidth=0.5)
+        ax3.set_ylabel(tr(self, "Motor % / Rate"))
+        ax3.legend(
+            loc="upper right",
+            fontsize=8,
+            facecolor="#121e29",
+            edgecolor="#415467",
+            labelcolor="#c5d3e2",
+        )
         ax3.grid(True, alpha=0.3)
         style_ax(ax3)
 
         # Plot 4: Roll/Pitch (Tilt)
         ax4 = axes[3]
-        ax4.plot(time, autonav['roll'], '#ff6666', linewidth=1, alpha=0.8, label=tr(self, 'Roll'))
-        ax4.plot(time, autonav['pitch'], '#00ff41', linewidth=1, alpha=0.8, label=tr(self, 'Pitch'))
-        ax4.axhline(0, color='#888888', linestyle='--', linewidth=0.5)
-        ax4.set_ylabel(tr(self, 'Tilt (°)'))
-        ax4.set_xlabel(tr(self, 'Time (s)'))
-        ax4.legend(loc='upper right', fontsize=8, facecolor='#1a1a1a', edgecolor='#888888', labelcolor='#cccccc')
+        ax4.plot(
+            time,
+            autonav["roll"],
+            "#ff6666",
+            linewidth=1,
+            alpha=0.8,
+            label=tr(self, "Roll"),
+        )
+        ax4.plot(
+            time,
+            autonav["pitch"],
+            "#5ce2bc",
+            linewidth=1,
+            alpha=0.8,
+            label=tr(self, "Pitch"),
+        )
+        ax4.axhline(0, color="#415467", linestyle="--", linewidth=0.5)
+        ax4.set_ylabel(tr(self, "Tilt (°)"))
+        ax4.set_xlabel(tr(self, "Time (s)"))
+        ax4.legend(
+            loc="upper right",
+            fontsize=8,
+            facecolor="#121e29",
+            edgecolor="#415467",
+            labelcolor="#c5d3e2",
+        )
         ax4.grid(True, alpha=0.3)
         style_ax(ax4)
 
@@ -391,65 +466,92 @@ class LogAnalysisWidget(QWidget):
             return
 
         df = self.df
-        autonav = df[df['nav_state'].isin(['HEADING_HOLD', 'TURNING', 'SCANNING', 'CHECKING', 'SETTLING', 'VERIFYING', 'PROBING', 'BLOCKED', 'SURVEYED'])]
-        heading_hold = df[df['nav_state'] == 'HEADING_HOLD']
-        turning = df[df['nav_state'] == 'TURNING']
+        autonav = df[
+            df["nav_state"].isin(
+                [
+                    "HEADING_HOLD",
+                    "TURNING",
+                    "SCANNING",
+                    "CHECKING",
+                    "SETTLING",
+                    "VERIFYING",
+                    "PROBING",
+                    "BLOCKED",
+                    "SURVEYED",
+                ]
+            )
+        ]
+        heading_hold = df[df["nav_state"] == "HEADING_HOLD"]
+        # HTML keeps long translations wrapped and the numeric column aligned.
+        content = []
 
-        stats = []
-        stats.append(f"{'='*40}")
-        stats.append(Message("FILE: {}", self.current_file.name if self.current_file else 'Unknown'))
-        stats.append(f"{'='*40}")
-        stats.append("")
-        stats.append(Message("Duration:     {}s", format(df['time_s'].max(), ".1f")))
-        stats.append(Message("Samples:      {}", len(df)))
-        stats.append(Message("Sample Rate:  {} Hz", format((len(df)-1) / max(df['time_s'].max(), .001), ".1f")))
-        stats.append("")
-        stats.append(f"{'─'*40}")
-        stats.append("AUTONOMOUS MODE")
-        stats.append(f"{'─'*40}")
-        stats.append(Message("Total:        {} ({}%)", len(autonav), format(100*len(autonav)/max(len(df),1), ".1f")))
-        stats.append(Message("  HEADING_HOLD: {}", len(heading_hold)))
-        stats.append(Message("  TURNING:      {}", len(turning)))
+        def section(title, rows):
+            content.append(
+                '<p style="color:#62dfba;font-weight:600">'
+                + escape(tr(self, title))
+                + '</p><table width="100%" cellspacing="5">'
+            )
+            for name, value in rows:
+                content.append(
+                    '<tr><td style="color:#a7bbce">'
+                    + escape(tr(self, name))
+                    + '</td><td align="right" style="color:#edf4fa">'
+                    + escape(tr(self, value))
+                    + "</td></tr>"
+                )
+            content.append("</table>")
 
-        for name in ("CHECKING","SCANNING","SETTLING","VERIFYING","PROBING","BLOCKED","SURVEYED"):
-            stats.append(Message("  {}: {}", name, (df['nav_state']==name).sum()))
+        def number(x, unit="", digits=1):
+            return Reading(f"{x:.{digits}f}{unit}") if pd.notna(x) else "—"
+
+        duration = df["time_s"].max()
+        rate = (len(df) - 1) / duration if duration else None
+        section(
+            "Aufnahme",
+            [
+                ("Dauer", number(duration, " s")),
+                ("Messwerte", str(len(df))),
+                ("Datenrate", number(rate, " Hz")),
+            ],
+        )
+        counts = autonav["nav_state"].value_counts()
+        section(
+            "Automatik",
+            [("Anteil", number(100 * len(autonav) / len(df), " %"))]
+            + [(key, str(n)) for key, n in counts.items() if n],
+        )
         if len(heading_hold) > 10:
-            # Compute heading error
-            valid = heading_hold[(heading_hold['target_heading'] >= 0) & heading_hold['heading'].notna()]
-            if len(valid) > 0:
-                heading_error = valid['heading'] - valid['target_heading']
-                heading_error = (heading_error + 180) % 360 - 180
-
-                stats.append("")
-                stats.append(f"{'─'*40}")
-                stats.append("HEADING HOLD PERFORMANCE")
-                stats.append(f"{'─'*40}")
-                stats.append(Message("Error Mean:   {}°", format(heading_error.mean(), "+.2f")))
-                stats.append(Message("Error Std:    {}°", format(heading_error.std(), ".2f")))
-                stats.append(Message("Error Max:    {}°", format(heading_error.abs().max(), ".2f")))
-
-            stats.append("")
-            stats.append(f"{'─'*40}")
-            stats.append("TILT DURING WALKING")
-            stats.append(f"{'─'*40}")
-            stats.append(Message("Roll:   {}° ± {}°", format(heading_hold['roll'].mean(), ".1f"), format(heading_hold['roll'].std(), ".1f")))
-            stats.append(Message("Pitch:  {}° ± {}°", format(heading_hold['pitch'].mean(), ".1f"), format(heading_hold['pitch'].std(), ".1f")))
-
-            stats.append("")
-            stats.append(f"{'─'*40}")
-            stats.append("YAW RATE")
-            stats.append(f"{'─'*40}")
-            stats.append(Message("Mean:   {}°/s", format(heading_hold['yaw_rate'].mean(), ".2f")))
-            stats.append(Message("Std:    {}°/s", format(heading_hold['yaw_rate'].std(), ".2f")))
-
-            stats.append("")
-            stats.append(f"{'─'*40}")
-            stats.append("MOTOR ANGULAR OUTPUT")
-            stats.append(f"{'─'*40}")
-            stats.append(Message("Mean:   {}%", format(heading_hold['motor_angular'].mean(), ".1f")))
-            stats.append(Message("Std:    {}%", format(heading_hold['motor_angular'].std(), ".1f")))
-
-        self.stats_text.setPlainText(tr(self, joined("\n", stats)))
+            if "target_heading" in df:
+                valid = heading_hold.loc[heading_hold["target_heading"] >= 0]
+                error = (
+                    (valid["heading"] - valid["target_heading"] + 180) % 360 - 180
+                ).dropna()
+                if len(error):
+                    section(
+                        "Kursabweichung",
+                        [
+                            ("Mittelwert", number(error.mean(), "°", 2)),
+                            ("Streuung", number(error.std(), "°", 2)),
+                            ("Maximum", number(error.abs().max(), "°", 2)),
+                        ],
+                    )
+            for title, field, unit in (
+                ("Roll", "roll", "°"),
+                ("Pitch", "pitch", "°"),
+                ("Drehrate", "yaw_rate", "°/s"),
+                ("Drehmotor", "motor_angular", " %"),
+            ):
+                data = heading_hold[field]
+                if field == "motor_angular":
+                    data = data.map(duty, na_action="ignore")
+                section(
+                    title,
+                    [
+                        ("Mittelwert", number(data.mean(), unit)),
+                        ("Streuung", number(data.std(), unit)),
+                    ],
+                )
+        self.stats_text.setHtml("".join(content))
 
     def _on_export(self):
         """Export the current plot to PNG."""
@@ -464,14 +566,25 @@ class LogAnalysisWidget(QWidget):
             self,
             tr(self, "Export Analysis"),
             str(default_path),
-            tr(self, "PNG Images (*.png);;All Files (*)")
+            tr(self, "PNG Images (*.png);;All Files (*)"),
         )
 
         if filename:
-            self.figure.savefig(filename, dpi=150, facecolor='#1e1e1e', edgecolor='none')
+            self.figure.savefig(
+                filename, dpi=150, facecolor="#0b1118", edgecolor="none"
+            )
 
     def showEvent(self, event):
         """Called when the widget is shown."""
         super().showEvent(event)
-        # Refresh file list when tab is shown
-        self._refresh_file_list()
+        # Refresh the choices without reopening the current recording.
+        with QSignalBlocker(self.file_combo):
+            self._refresh_file_list()
+            if self.current_file:
+                index = self.file_combo.findData(str(self.current_file))
+                if index < 0:
+                    index = self.file_combo.count()
+                    self.file_combo.addItem(
+                        self.current_file.name, str(self.current_file)
+                    )
+                self.file_combo.setCurrentIndex(index)

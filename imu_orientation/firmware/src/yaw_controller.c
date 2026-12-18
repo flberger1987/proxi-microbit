@@ -14,6 +14,7 @@
 /* Controller state */
 static volatile bool controller_enabled = false;
 static volatile float target_yaw_rate = 0.0f;
+static volatile bool quarter_turn;
 
 /* PI controller state */
 static float integral_term = 0.0f;
@@ -46,6 +47,7 @@ int yaw_controller_init(void)
 {
     controller_enabled = false;
     target_yaw_rate = 0.0f;
+    quarter_turn = false;
     integral_term = 0.0f;
     last_error = 0.0f;
     last_output = 0.0f;
@@ -87,11 +89,18 @@ void yaw_controller_set_triggers(uint16_t left_trigger, uint16_t right_trigger)
         rate = right_rate - left_rate;
     }
 
-    target_yaw_rate = clamp_f(rate, -YAW_RATE_MAX, YAW_RATE_MAX);
+    yaw_controller_set_target(rate);
 }
 
 void yaw_controller_set_target(float target_rate)
 {
+    quarter_turn = false;
+    target_yaw_rate = clamp_f(target_rate, -YAW_RATE_MAX, YAW_RATE_MAX);
+}
+
+void yaw_controller_set_quarter_turn(float target_rate)
+{
+    quarter_turn = true;
     target_yaw_rate = clamp_f(target_rate, -YAW_RATE_MAX, YAW_RATE_MAX);
 }
 
@@ -130,9 +139,10 @@ int16_t yaw_controller_update(float measured_rate)
     /* Proportional term */
     float p_term = YAW_KP * error;
 
-    /* Derivative term (on error change, helps with initial acceleration) */
+    /* A 50 ms LB/RB setpoint ramp would cause derivative kicks in this
+     * 20 ms loop. Keep the existing derivative for all other commands. */
     float error_derivative = (error - last_error) / 0.02f;  /* dt = 20ms */
-    float d_term = YAW_KD * error_derivative;
+    float d_term = quarter_turn ? 0.f : YAW_KD * error_derivative;
 
     /* Integral term with anti-windup */
     bool saturated_positive = (last_output >= OUTPUT_MAX) && (error > 0);
@@ -168,6 +178,7 @@ int16_t yaw_controller_update(float measured_rate)
 
 void yaw_controller_reset(void)
 {
+    quarter_turn = false;
     integral_term = 0.0f;
     last_error = 0.0f;
     last_output = 0.0f;

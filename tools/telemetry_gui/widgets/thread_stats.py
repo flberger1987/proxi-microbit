@@ -19,7 +19,17 @@ class ThreadStatsWidget(QWidget):
     """Table display for thread statistics."""
 
     # Thread names (must match firmware)
-    THREAD_NAMES = ["main", "motor", "sensor", "ble_ctrl", "telemetry", "audio", "ir_sensors", "autonav", "idle"]
+    THREAD_NAMES = [
+        "main",
+        "motor",
+        "sensor",
+        "ble_ctrl",
+        "telemetry",
+        "audio",
+        "ir_sensors",
+        "autonav",
+        "idle",
+    ]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -29,7 +39,7 @@ class ThreadStatsWidget(QWidget):
         # Store stats per thread
         self.stats = {}
         for name in self.THREAD_NAMES:
-            self.stats[name] = {'cpu': 0.0, 'stack': 0}
+            self.stats[name] = {"cpu": 0.0, "stack": 0}
 
         self._setup_ui()
 
@@ -41,7 +51,7 @@ class ThreadStatsWidget(QWidget):
         self.table = QTableWidget()
         self.table.setColumnCount(3)
         self.table.setRowCount(len(self.THREAD_NAMES))
-        self.table.setHorizontalHeaderLabels(["Thread", "CPU %", "Stack"])
+        self.table.setHorizontalHeaderLabels(["Thread", "CPU %", "Stack (B)"])
 
         # Set header style
         header = self.table.horizontalHeader()
@@ -51,28 +61,19 @@ class ThreadStatsWidget(QWidget):
         self.table.setColumnWidth(1, 60)
         self.table.setColumnWidth(2, 60)
 
-        # Style
+        self.table.setColumnWidth(1, 105)
+        self.table.setColumnWidth(2, 105)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setDefaultSectionSize(38)
         self.table.setStyleSheet("""
-            QTableWidget {
-                background-color: #0d0d0d;
-                color: #cccccc;
-                gridline-color: #2a2a2a;
-                border: none;
-            }
-            QTableWidget::item {
-                padding: 2px;
-            }
-            QHeaderView::section {
-                background-color: #1a1a1a;
-                color: #00ff41;
-                padding: 4px;
-                border: 1px solid #2a2a2a;
-                font-weight: bold;
-            }
+            QTableWidget {background:#121e29; color:#d5e0eb; border:none;}
+            QTableWidget::item {padding:6px; border-bottom:1px solid #233545;}
+            QHeaderView::section {background:#1d3040;color:#a6bfd3;padding:8px;
+                border:none; font-weight:600;}
         """)
 
         # Initialize rows
-        font = QFont("Monospace", 9)
+        font = QFont("Menlo", 12)
         for row, name in enumerate(self.THREAD_NAMES):
             # Thread name
             item = QTableWidgetItem(name)
@@ -83,14 +84,18 @@ class ThreadStatsWidget(QWidget):
             # CPU %
             item = QTableWidgetItem("--")
             item.setFont(font)
-            item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            item.setTextAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.table.setItem(row, 1, item)
 
             # Stack
             item = QTableWidgetItem("--")
             item.setFont(font)
-            item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            item.setTextAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.table.setItem(row, 2, item)
 
@@ -105,15 +110,17 @@ class ThreadStatsWidget(QWidget):
 
     def reset(self):
         for name in self.stats:
-            self.stats[name] = {'cpu': 0.0, 'stack': 0}
+            self.stats[name] = {"cpu": 0.0, "stack": 0}
         self._refresh_display()
 
-    def update_thread_stats(self, thread_name: str, cpu_percent: float, stack_used: int):
+    def update_thread_stats(
+        self, thread_name: str, cpu_percent: float, stack_used: int
+    ):
         """Update stats for a single thread."""
         if thread_name not in self.stats:
             return
 
-        self.stats[thread_name] = {'cpu': cpu_percent, 'stack': stack_used}
+        self.stats[thread_name] = {"cpu": cpu_percent, "stack": stack_used}
 
         # Sort and refresh display after each update
         self._refresh_display()
@@ -122,14 +129,14 @@ class ThreadStatsWidget(QWidget):
         """Refresh the table sorted by CPU usage (descending)."""
         # Missing threads cannot be counted as idle time. Use only reported data.
         # Sort threads by CPU usage (highest first), but keep idle at bottom
-        non_idle = [(n, s) for n, s in self.stats.items() if n != 'idle']
-        sorted_threads = sorted(non_idle, key=lambda x: x[1]['cpu'], reverse=True)
+        non_idle = [(n, s) for n, s in self.stats.items() if n != "idle"]
+        sorted_threads = sorted(non_idle, key=lambda x: x[1]["cpu"], reverse=True)
         # Add idle at the end
-        sorted_threads.append(('idle', self.stats['idle']))
+        sorted_threads.append(("idle", self.stats["idle"]))
 
         for row, (thread_name, stats) in enumerate(sorted_threads):
-            cpu_percent = stats['cpu']
-            stack_used = stats['stack']
+            cpu_percent = stats["cpu"]
+            stack_used = stats["stack"]
 
             # Thread name
             name_item = self.table.item(row, 0)
@@ -150,9 +157,9 @@ class ThreadStatsWidget(QWidget):
                 elif cpu_percent > 20:
                     cpu_item.setForeground(QBrush(QColor(255, 180, 0)))  # Yellow
                 elif cpu_percent > 0:
-                    cpu_item.setForeground(QBrush(QColor(0, 255, 65)))   # Hacker green
+                    cpu_item.setForeground(QBrush(QColor("#5ce2bc")))
                 else:
-                    cpu_item.setForeground(QBrush(QColor(100, 100, 100)))  # Gray
+                    cpu_item.setForeground(QBrush(QColor("#8094a6")))  # Gray
 
             # Update stack cell
             stack_item = self.table.item(row, 2)
@@ -162,12 +169,6 @@ class ThreadStatsWidget(QWidget):
                 else:
                     stack_item.setText("--")
 
-                # Color based on stack usage (assuming ~1KB stacks typical)
-                if stack_used > 800:
-                    stack_item.setForeground(QBrush(QColor(255, 80, 80)))  # Red
-                elif stack_used > 500:
-                    stack_item.setForeground(QBrush(QColor(255, 180, 0)))  # Yellow
-                elif stack_used > 0:
-                    stack_item.setForeground(QBrush(QColor(200, 200, 200)))  # Normal
-                else:
-                    stack_item.setForeground(QBrush(QColor(100, 100, 100)))  # Gray
+                stack_item.setForeground(
+                    QBrush(QColor("#c5d3e2" if stack_used else "#8094a6"))
+                )

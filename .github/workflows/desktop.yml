@@ -1,0 +1,76 @@
+name: Desktop
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            name: macOS-arm64
+          - os: windows-2025
+            name: Windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install uv==0.13.5
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\setup.ps1
+          Add-Content -Path $env:GITHUB_PATH -Value "$pwd\.venv\Scripts"
+      - if: runner.os == 'macOS'
+        run: |
+          ./setup.sh
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Test device selection, USB guard, pairing and dashboard
+        run: python -m unittest discover -s tests -p test_first_run.py
+      - run: python -m unittest discover -s tests -p test_bluetooth.py
+      - run: python -m unittest discover -s tests -p test_dashboard_layout.py
+      - name: Test the firmware and application offline
+        if: runner.os == 'macOS'
+        run: |
+          ./tests/run.sh
+          python -m unittest discover -s tests -p 'test_*.py'
+          python scripts/check_release.py
+      - run: python scripts/notices.py
+      - run: python -m PyInstaller --clean --noconfirm packaging/proxi.spec
+      - name: Test and archive the Mac app
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          codesign --verify --deep --strict dist/Proxi.app
+          dist/Proxi.app/Contents/MacOS/Proxi --self-test || { cat proxi-smoke.log; exit 1; }
+          grep -q '^PASS' proxi-smoke.log
+          ditto -c -k --keepParent dist/Proxi.app Proxi-macOS-arm64.zip
+      - name: Test and archive the Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $proc = Start-Process -FilePath '.\dist\Proxi\Proxi.exe' -ArgumentList '--self-test' -Wait -PassThru
+          Get-Content proxi-smoke.log
+          if ($proc.ExitCode -ne 0 -or !(Select-String '^PASS' proxi-smoke.log)) {throw 'App self-test failed'}
+          python -m zipfile -c Proxi-Windows-x64.zip dist/Proxi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Proxi-${{ matrix.name }}
+          path: Proxi-${{ matrix.name }}.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 10

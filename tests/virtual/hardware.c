@@ -3,6 +3,8 @@
 #include "boot_control.h"
 struct world sim = {.nearest = 10000, .seed = 1, .turn_gain = 1.0, .coast = .20, .drive_tau = .60};
 struct device vp_device = {"virtual"};
+struct device vp_motor_device = {"virtual motor PWM"};
+bool vp_motor_missing;
 struct bt_nus_cb *vp_nus;
 static struct bt_conn remote = {9};
 static struct mb_display screen;
@@ -63,7 +65,8 @@ void vp_physics(uint64_t delta)
     if (!delta || sim.fixed_bench)
         return;
     double dt = delta / 1e6;
-    double rotation = sim.fault == JAM ? 0 : -.4 * sim.turn_gain * from_duty(sim.turn);
+    double rotation = sim.fault == JAM || abs(sim.turn) < sim.turn_threshold ? 0 :
+                      -.4 * sim.turn_gain * from_duty(sim.turn);
     sim.omega += (rotation - sim.omega) * (1 - exp(-dt / (rotation ? sim.drive_tau : sim.coast)));
     sim.heading = remainder(sim.heading + dt * sim.omega, 360.);
     sim.speed += (1.2 * from_duty(sim.walk) - sim.speed) * (1 - exp(-dt / .12));
@@ -253,12 +256,21 @@ int flash_write(const struct device *d, uint32_t addr, const void *buf, size_t n
     check_range(addr, n);
     if (sim.fault == FLASH_WRITE || addr % 4 || n % 4)
         return -EIO;
+    if (addr >= OTA_STATE_ADDR) {
+        if (sim.fault == CHECKPOINT_WRITE)
+            return -EIO;
+        ++sim.journal_writes;
+    } else if (addr < BOOT_CTRL_ADDR) {
+        ++sim.page_writes;
+    }
     const uint8_t *p = buf;
     for (size_t i = 0; i < n; i++) {
         if ((memory[addr + i] & p[i]) != p[i])
             return -EIO;
         memory[addr + i] = p[i];
     }
+    if (sim.fault == CORRUPT_PAGE_TAIL && addr < BOOT_CTRL_ADDR)
+        memory[addr + n - 1] ^= 1;
     return 0;
 }
 int flash_erase(const struct device *d, uint32_t addr, size_t n)
@@ -267,6 +279,10 @@ int flash_erase(const struct device *d, uint32_t addr, size_t n)
     assert(!(addr % 4096) && !(n % 4096));
     if (sim.fault == FLASH_ERASE)
         return -EIO;
+    if (addr >= OTA_STATE_ADDR)
+        ++sim.journal_erases;
+    else if (addr < BOOT_CTRL_ADDR)
+        ++sim.page_erases;
     memset(memory + addr, 255, n);
     return 0;
 }

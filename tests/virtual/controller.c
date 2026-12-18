@@ -55,6 +55,10 @@ void vp_notify(const uint8_t *p, int n)
 #include "keyboard_fixture.h"
 void vp_kb(int code)
 {
+    if (code == -2 && kb_status() == KB_READY) {
+        ks.notify(&cherry, &ks, NULL, 0); /* Lost notification subscription. */
+        return;
+    }
     if (code < 0) {
         if (kb_status() == KB_READY)
             kb_disconnected(&cherry, 19);
@@ -63,7 +67,10 @@ void vp_kb(int code)
     if (kb_status() == KB_SEARCH)
         kb_fixture(true);
     if (kb_status() == KB_READY) {
-        if (code > 255) {
+        if (code > 65535) {
+            uint8_t chord[8] = {0, 0, (uint8_t)code, (uint8_t)(code >> 16)};
+            ks.notify(&cherry, &ks, chord, sizeof(chord));
+        } else if (code > 255) {
             uint8_t report[8] = {(uint8_t)(code >> 8), 0, (uint8_t)code};
             ks.notify(&cherry, &ks, report, sizeof(report));
         } else

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# Keep Zephyr's vector, iterable, RAM and device sections intact. Insert the
+# project's ordering rules in the existing XIP text and rodata output sections.
+if(NOT DEFINED ENV{ZEPHYR_BASE})
+  message(FATAL_ERROR "Set ZEPHYR_BASE or use build_ncs.sh to build the Proxi layout")
+endif()
+set(_cortex "$ENV{ZEPHYR_BASE}/include/zephyr/arch/arm/cortex_m/scripts/linker.ld")
+set(_layout "${CMAKE_CURRENT_LIST_DIR}/../linker")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${_cortex}" "${_layout}/text.ld" "${_layout}/assets.ld")
+file(READ "${_cortex}" _template)
+foreach(_kind IN ITEMS text rodata)
+  set(_wildcard "*(\".${_kind}.*\")")
+  string(FIND "${_template}" "${_wildcard}" _pos)
+  if(_pos LESS 0)
+    message(FATAL_ERROR "Unsupported Zephyr linker template. Review the ${_kind} selectors.")
+  endif()
+  if(_kind STREQUAL "text")
+    file(READ "${_layout}/text.ld" _selectors)
+  else()
+    set(_selectors "*(SORT_BY_ALIGNMENT(SORT_BY_NAME(.rodata.*)))")
+  endif()
+  string(REPLACE "${_wildcard}" "${_selectors}" _template "${_template}")
+endforeach()
+set(BOARD_LINKER_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/proxi-cortex.ld")
+file(CONFIGURE OUTPUT "${BOARD_LINKER_SCRIPT}" CONTENT "${_template}" @ONLY)

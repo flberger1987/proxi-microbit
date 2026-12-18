@@ -6,6 +6,14 @@
 #include <math.h>
 #include <string.h>
 
+/* LB/RB only. All other turns retain the navigation speed limit. */
+#define BUMPER_WALK_MM 270U /* held only, both sensors strictly above this */
+#define BUMPER_RATE_DPS 36.f
+#define BUMPER_STALL_MS 1700U
+#define BOOST_AFTER_MS 350U
+#define BOOST_INTERVAL_MS 250U
+#define BOOST_LENGTH_MS 100U
+
 static float wrap(float x)
 {
     while (x < 0)
@@ -59,6 +67,8 @@ static void enter(struct nav_core *n, enum autonav_state s, enum nav_reason r, u
 }
 void nav_block(struct nav_core *n, enum nav_reason r)
 {
+    n->bumper = BUMPER_NONE;
+    n->pending_pairs = 0;
     n->scanning = false;
     reset_selection(n);
     enter(n, AUTONAV_BLOCKED, r, 0);
@@ -149,6 +159,7 @@ static void turn(struct nav_core *n, const struct nav_input *i, float angle,
         n->turn_start = i->now;
         n->retries = 0;
     }
+    n->last_boost = i->now - BOOST_INTERVAL_MS;
     n->last_progress = i->now;
     n->previous = i->heading;
     n->previous_mag = i->magnetic;
@@ -167,6 +178,20 @@ bool nav_relative(struct nav_core *n, const struct nav_input *i, int degrees)
     reset_selection(n);
     turn(n, i, (float)degrees, AUTONAV_TURNING, NAV_REQUEST, false);
     return true;
+}
+
+void nav_bumper_start(struct nav_core *n, const struct nav_input *i, bool left_turn)
+{
+    nav_start(n, i, false);
+    if (n->state == AUTONAV_BLOCKED)
+        return;
+    if (!i->stopped || smaller(left(i), right(i)) <= OBSTACLE_DIST_STOP) {
+        nav_block(n, i->stopped ? NAV_TOO_CLOSE : NAV_DRIVER);
+        return;
+    }
+    n->bumper = BUMPER_HELD;
+    turn(n, i, left_turn ? 90 : -90, AUTONAV_TURNING, NAV_REQUEST, false);
+    n->preferred = n->target;
 }
 
 static void start_probe(struct nav_core *n, const struct nav_input *i)
@@ -268,7 +293,15 @@ static void rotating(struct nav_core *n, const struct nav_input *i, float rate_l
     n->previous_mag = i->magnetic;
     float sign = n->turn_goal >= 0 ? 1 : -1;
     float remaining = sign * (n->turn_goal - n->accumulated);
-    if (remaining <= 3) {
+    float stop = 3.f;
+    if (n->bumper) {
+        /* Reduce lag on fast turns. Limit the magnetic correction to 4.5°
+         * and predict 170 ms of coast in the direction of the target. */
+        float lag = fmaxf(-6.f, fminf(6.f, n->accumulated - n->measured));
+        remaining += .75f * sign * lag;
+        stop = fminf(8.f, fmaxf(1.5f, 0.17f * (-sign * i->yaw)));
+    }
+    if (remaining <= stop) {
         bool scan = n->state == AUTONAV_SCANNING;
         enter(n, scan ? AUTONAV_SETTLING : AUTONAV_VERIFYING, n->reason, i->now);
         return;
@@ -277,11 +310,23 @@ static void rotating(struct nav_core *n, const struct nav_input *i, float rate_l
         n->best_progress = sign * n->measured;
         n->last_progress = i->now;
     }
-    if (i->now - n->last_progress >= NAV_STALL_MS) {
+    uint32_t idle = i->now - n->last_progress;
+    if (idle >= (n->bumper ? BUMPER_STALL_MS : NAV_STALL_MS)) {
         nav_block(n, NAV_STALLED);
         return;
     }
-    float rate = fminf(rate_limit, fminf(12.0f, fmaxf(8.0f, remaining * .85f)));
+    float rate;
+    if (n->bumper) {
+        /* Taper over the last 27°. If the motor sticks at low duty, apply
+         * a short pulse. Only the compass can reset the stall timer. */
+        rate = fminf(BUMPER_RATE_DPS, fmaxf(12.f, remaining * 1.35f));
+        if (idle >= BOOST_AFTER_MS && i->now - n->last_boost >= BOOST_INTERVAL_MS)
+            n->last_boost = i->now;
+        if (i->now - n->last_boost < BOOST_LENGTH_MS)
+            rate = fmaxf(rate, 31.f);
+    } else {
+        rate = fminf(rate_limit, fminf(12.f, fmaxf(8.f, remaining * .85f)));
+    }
     n->yaw_target = -sign * rate;
 }
 
@@ -349,6 +394,18 @@ static void stationary(struct nav_core *n, const struct nav_input *i)
             }
         }
     }
+    /* Never explore, scan or retry a blocked path on a bumper request. */
+    if (n->bumper) {
+        if (n->bumper == BUMPER_TURN_ONLY)
+            nav_stop(n, NAV_VERIFIED);
+        else if (!stable || n->near_mm <= BUMPER_WALK_MM)
+            nav_block(n, NAV_NEAR);
+        else {
+            n->caution = n->near_mm < OBSTACLE_DIST_SLOW;
+            enter(n, AUTONAV_HEADING_HOLD, NAV_CRUISE, i->now);
+        }
+        return;
+    }
     if (n->state == AUTONAV_SETTLING) {
         n->map[n->cursor] = (struct nav_sector){i->ir_ms, n->near_mm, !stable};
         scan_position(n, i);
@@ -376,26 +433,56 @@ void nav_update(struct nav_core *n, const struct nav_input *i, float rate_limit)
         nav_block(n, NAV_DRIVER);
         return;
     }
-    if (!ir_valid(i)) {
-        nav_block(n, NAV_IR_LOST);
+    bool ir = ir_valid(i);
+    bool imu = imu_valid(i);
+    uint16_t d = smaller(left(i), right(i));
+    if (ir && d <= (n->bumper ? OBSTACLE_DIST_STOP : 110)) {
+        nav_block(n, NAV_TOO_CLOSE);
         return;
     }
-    if (!imu_valid(i)) {
-        nav_block(n, NAV_MAG_LOST);
+    /* Stop immediately on a rejected sample. A bumper turn may wait for
+     * two fresh pairs while stationary. Never resume a walking motor, or
+     * treat stale timestamps, bad ranges or invalid angles as a dropout. */
+    if (n->pending_pairs && i->now - n->pause_start >= 200U) {
+        nav_block(n, n->pause_reason);
         return;
+    }
+    if (!ir || !imu) {
+        enum nav_reason why = ir ? NAV_MAG_LOST : NAV_IR_LOST;
+        if (n->bumper && n->state != AUTONAV_HEADING_HOLD && !n->pending_pairs &&
+            ((imu && !i->ir_ok) || (ir && !i->imu_ok)) &&
+            i->now - i->ir_ms <= 100U && i->now - i->imu_ms <= 100U) {
+            n->pause_start = i->now;
+            n->pause_reason = why;
+            n->pending_pairs = 2;
+            n->last_ir = i->ir_ms;
+            n->last_imu = i->imu_ms;
+            n->samples = 0;
+            n->near_mm = UINT16_MAX;
+            n->far_mm = 0;
+            return;
+        }
+        nav_block(n, why);
+        return;
+    }
+    if (n->pending_pairs) {
+        if (i->ir_ms == n->last_ir || i->imu_ms == n->last_imu)
+            return;
+        n->last_ir = i->ir_ms;
+        n->last_imu = i->imu_ms;
+        if (--n->pending_pairs)
+            return;
     }
     if (n->scanning && i->now - n->scan_start >= NAV_SCAN_LIMIT_MS) {
         nav_block(n, NAV_SCAN_TIMEOUT);
         return;
     }
-    uint16_t d = smaller(left(i), right(i));
-    if (d <= 110) {
-        nav_block(n, NAV_TOO_CLOSE);
-        return;
-    }
     switch (n->state) {
     case AUTONAV_SCANNING:
     case AUTONAV_TURNING:
+        /* Allow the second half of an LB+RB chord to arrive before driving. */
+        if (n->bumper && i->now - n->turn_start < 120U)
+            return;
         rotating(n, i, rate_limit);
         return;
     case AUTONAV_CHECKING:
@@ -413,6 +500,23 @@ void nav_update(struct nav_core *n, const struct nav_input *i, float rate_limit)
     uint32_t walking = i->now - n->motion_start;
     if (fabsf(nav_delta(n->target, i->heading)) > 25) {
         nav_block(n, NAV_COURSE);
+        return;
+    }
+    if (n->bumper) {
+        if (n->bumper != BUMPER_HELD || d <= BUMPER_WALK_MM) {
+            nav_block(n, NAV_NEAR);
+            return;
+        }
+        /* Slow immediately. Require four distinct clear pairs to speed up. */
+        if (d < OBSTACLE_DIST_SLOW) {
+            n->caution = true;
+            n->samples = 0;
+        } else if (n->caution && i->ir_ms != n->last_ir) {
+            n->last_ir = i->ir_ms;
+            if (++n->samples == NAV_SAMPLES)
+                n->caution = false;
+        }
+        n->linear = n->caution ? 60 : 75; /* 68% or 80% PWM */
         return;
     }
     if (d <= OBSTACLE_DIST_STOP || (n->state == AUTONAV_PROBING && d < OBSTACLE_DIST_SLOW)) {

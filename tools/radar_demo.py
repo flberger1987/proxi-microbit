@@ -3,9 +3,7 @@
 import ctypes as ct
 from functools import lru_cache
 import math
-from pathlib import Path
-import subprocess
-import tempfile
+import native
 
 from radar_protocol import decode
 
@@ -23,28 +21,7 @@ SCENES = (
 
 @lru_cache(maxsize=1)
 def library():
-    tools = Path(__file__).resolve().parent
-    src = tools.parent / "imu_orientation/firmware/src"
-    with tempfile.TemporaryDirectory() as dest:
-        path = Path(dest) / "radar.so"
-        subprocess.run(
-            [
-                "cc",
-                "-O2",
-                "-std=c11",
-                "-shared",
-                "-fPIC",
-                "-I",
-                str(src),
-                str(tools / "radar_sim.c"),
-                str(src / "nav_core.c"),
-                "-lm",
-                "-o",
-                str(path),
-            ],
-            check=True,
-        )
-        lib = ct.CDLL(str(path))
+    lib = native.library("radar")
     lib.radar_step.argtypes = [
         ct.c_uint32,
         ct.c_float,

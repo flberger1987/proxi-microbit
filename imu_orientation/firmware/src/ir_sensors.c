@@ -338,7 +338,9 @@ static bool reflected_pair(int16_t *left, int16_t *right)
     struct ir_adc_packet packet = { .magic = 0xad };
     int16_t before[2], on[2], after[2], value[2];
     /* Each retry re-reads both sensors. Never subtract across range changes. */
-    for (int attempt = 0; attempt < (active_mode.cycles==4?2:4); attempt++) {
+    /* Even a four-pulse sample can need all four bursts to step from
+     * gain 4 to 1/6 after a sudden change in background or reflection. */
+    for (int attempt = 0; attempt < 4; attempt++) {
         packet.valid = 0;
         if (!configure_range(&left_channel_cfg, ranges[0].level) ||
             !configure_range(&right_channel_cfg, ranges[1].level) ||

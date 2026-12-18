@@ -19,6 +19,8 @@
 int motor_driver_init(void);
 struct motor_cmd;
 int motor_submit(struct motor_cmd *cmd);
+/* Refresh only the watchdog for a previously accepted command. */
+void motor_keepalive(uint32_t command_generation);
 
 /**
  * Start the motor driver thread

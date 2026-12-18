@@ -49,3 +49,10 @@ imu_orientation/firmware/.build_number
 *_telemetrie.csv
 *_analysis.png
 imu_data_*.csv
+
+# Versioned board images for the USB installer and both OTA link addresses.
+!/binaries/proxi-initial.hex
+!/binaries/slot-A.bin
+!/binaries/slot-B.bin
+/dist/
+/.tooling/

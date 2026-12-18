@@ -85,18 +85,6 @@ static void discover_threads(void)
     /* Use k_thread_foreach to iterate all threads */
     k_thread_foreach(thread_foreach_cb, NULL);
 
-    /* Count discovered threads and print names */
-    int count = 0;
-    for (int i = 0; i < THREAD_ID_COUNT; i++) {
-        if (monitored_threads[i]) {
-            count++;
-            printk("  Thread[%d] '%s' found\n", i, thread_names[i]);
-        } else {
-            printk("  Thread[%d] '%s' NOT found\n", i, thread_names[i]);
-        }
-    }
-    printk("Thread monitoring: %d/%d threads found\n", count, THREAD_ID_COUNT);
-#else
 #endif
 }
 
@@ -169,17 +157,7 @@ static void send_thread_stats(void)
     pkt.stack_used = 0;
 #endif
 
-    /* Send packet */
-    int ret = bt_nus_send(NULL, (const uint8_t *)&pkt, sizeof(pkt));
-
-    /* Debug: print thread stats occasionally */
-    static uint32_t send_count = 0;
-    if (++send_count % 100 == 0) {  /* Every 5 seconds (100 * 50ms) */
-        printk("THREAD_STAT: %s cpu=%d.%d%% stack=%d (ret=%d)\n",
-               thread_names[pkt.thread_id],
-               pkt.cpu_permille / 10, pkt.cpu_permille % 10,
-               pkt.stack_used, ret);
-    }
+    (void)bt_nus_send(NULL, (const uint8_t *)&pkt, sizeof(pkt));
 
     /* Advance to next thread for next call */
     current_thread_idx = (current_thread_idx + 1) % THREAD_ID_COUNT;
@@ -310,8 +288,8 @@ void telemetry_start_thread(void)
                                           TELEMETRY_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(telemetry_thread_id, "telemetry");
 
-    /* Discover threads after a delay (let all threads start and set their names) */
-    k_msleep(200);
+    /* All application threads have been created and named by this point.
+     * Do not block boot confirmation on an arbitrary discovery delay. */
     discover_threads();
 }
 

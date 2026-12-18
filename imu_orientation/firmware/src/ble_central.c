@@ -53,7 +53,10 @@ int ble_central_status(char *buf, size_t size)
 static struct bt_conn *controller;
 static struct ble_central_callbacks callbacks;
 static enum controller_type profile;
-static bool manual, retry, save_on_input;
+/* Only BUTTON may authorize the second, physical key-repair gesture. */
+enum scan_origin { BACKGROUND, BUTTON, DASHBOARD };
+static enum scan_origin manual;
+static bool retry, save_on_input;
 static bool logged_layout;
 /* A failed encryption attempt alone must never delete a key. Only another
  * physical pairing request in the next 90 s authorizes this exact Xbox peer. */
@@ -195,9 +198,14 @@ static uint8_t notify(struct bt_conn *conn, struct bt_gatt_subscribe_params *par
                 k_work_reschedule(&save_work, K_MSEC(250));
             }
             callbacks.input_received(&input);
-        } else if (!logged_layout) {
-            printk("HID: Unexpected input size or layout (%u bytes)\n", len);
-            logged_layout = true;
+        } else {
+            /* A malformed report may be the only release for a held button. */
+            if (current == READY && callbacks.invalid_input)
+                callbacks.invalid_input();
+            if (!logged_layout) {
+                printk("HID: Unexpected input size or layout (%u bytes)\n", len);
+                logged_layout = true;
+            }
         }
     }
     return BT_GATT_ITER_CONTINUE;
@@ -510,7 +518,8 @@ static void connect_pad(const bt_addr_le_t *addr, enum controller_type type)
     }
     k_work_reschedule(&timeout_work, K_SECONDS(30));
     if (profile == CONTROLLER_XBOX) {
-        err = bt_conn_le_create(addr, BT_CONN_LE_CREATE_CONN, BT_LE_CONN_PARAM(6, 6, 0, 300),
+        /* Request 600 ms supervision for a held command lost to radio failure. */
+        err = bt_conn_le_create(addr, BT_CONN_LE_CREATE_CONN, BT_LE_CONN_PARAM(6, 6, 0, 60),
                                 &controller);
     } else {
         err =
@@ -563,6 +572,7 @@ static void scanned(const bt_addr_le_t *addr, int8_t rssi, uint8_t adv_type,
     enum controller_type type = CONTROLLER_UNKNOWN;
     if (manual) {
         bt_data_parse(buf, parse_name, &type);
+        if (manual == DASHBOARD && type != CONTROLLER_XBOX) return;
     } else {
         type = known_profile(addr);
     }
@@ -581,7 +591,7 @@ static void scanned(const bt_addr_le_t *addr, int8_t rssi, uint8_t adv_type,
     connect_pad(addr, type);
 }
 
-static int start_scan(bool pairing)
+static int start_scan(enum scan_origin pairing)
 {
     if (robot_get_state() == ROBOT_STATE_OTA || kb_pairing())
         return -EBUSY;
@@ -597,7 +607,7 @@ static int start_scan(bool pairing)
     }
     manual = pairing;
     repair_scan = false;
-    if (pairing && atomic_cas(&repair_pending, 1, 0) &&
+    if (pairing == BUTTON && atomic_cas(&repair_pending, 1, 0) &&
         k_uptime_get_32() - stale_since < REPAIR_WINDOW_MS &&
         !bt_addr_le_eq(&stale_peer, BT_ADDR_LE_ANY)) {
         /* Main thread, after disconnect. Zephyr treats NULL/ANY as "all". */
@@ -632,7 +642,7 @@ static int start_scan(bool pairing)
 static void reconnect(struct k_work *work)
 {
     ARG_UNUSED(work);
-    if (retry && ble_central_has_bonded_controller() && start_scan(false) == -EBUSY) {
+    if (retry && ble_central_has_bonded_controller() && start_scan(BACKGROUND) == -EBUSY) {
         k_work_reschedule(&reconnect_work, K_SECONDS(5));
     }
 }
@@ -698,9 +708,9 @@ void ble_prioritize_keyboard(void)
     }
 }
 
-int ble_central_start_scan(void)
+static int manual_scan(enum scan_origin origin)
 {
-    /* A button press during background scanning starts a fresh active scan. */
+    /* Yield background discovery before an explicit pairing request. */
     k_work_cancel_delayable(&reconnect_work);
     if (!manual && atomic_cas(&phase, SCAN, CLOSING)) {
         retry = false;
@@ -709,7 +719,17 @@ int ble_central_start_scan(void)
         if (err)
             return err;
     }
-    return start_scan(true);
+    return start_scan(origin);
+}
+
+int ble_central_start_scan(void)
+{
+    return manual_scan(BUTTON);
+}
+
+int ble_central_scan_xbox(void)
+{
+    return manual_scan(DASHBOARD);
 }
 
 int ble_central_stop_scan(void)
@@ -730,6 +750,7 @@ int ble_central_disconnect(void)
     return close_link();
 }
 
+bool ble_central_is_xbox(void) { return profile == CONTROLLER_XBOX; }
 bool ble_central_is_connected(void) { return atomic_get(&phase) == READY; }
 
 int ble_central_start_reconnect(void)

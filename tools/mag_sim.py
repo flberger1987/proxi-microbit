@@ -1,9 +1,7 @@
 """Offline demo running the real C profile, quality checks and motor compensation."""
 
 import ctypes as ct
-from pathlib import Path
-import subprocess
-import tempfile
+import native
 
 import numpy as np
 from mag_protocol import State, decode_mag, SIZES, WINDOW
@@ -11,37 +9,7 @@ from mag_protocol import State, decode_mag, SIZES, WINDOW
 
 class MagnetometerDemo:
     def __init__(self):
-        tools = Path(__file__).resolve().parent
-        src = tools.parent / "imu_orientation/firmware/src"
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            for name in ("kernel", "bluetooth/services/nus", "settings/settings", "sys/crc"):
-                stub = root / "zephyr" / (name + ".h")
-                stub.parent.mkdir(exist_ok=True, parents=True)
-                stub.touch()
-            lib = root / "mag.so"
-            subprocess.run(
-                [
-                    "cc",
-                    "-std=c11",
-                    "-O2",
-                    "-shared",
-                    "-fPIC",
-                    "-I",
-                    str(root),
-                    "-I",
-                    str(src),
-                    str(tools / "mag_sim.c"),
-                    str(src / "mag_model.c"),
-                    str(src / "heading_filter.c"),
-                    str(src / "mahony_filter.c"),
-                    "-lm",
-                    "-o",
-                    str(lib),
-                ],
-                check=True,
-            )
-            self.fw = ct.CDLL(str(lib))
+        self.fw = native.library("mag")
         i16 = ct.POINTER(ct.c_int16)
         self.fw.sim_sample.argtypes = [
             i16,

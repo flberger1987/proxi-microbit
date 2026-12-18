@@ -43,7 +43,7 @@ static void tick(float angle, int l, int r)
         assert(!nav.linear);
     if (nav.state == AUTONAV_BLOCKED || nav.state == AUTONAV_SURVEYED)
         assert(!nav.yaw_target);
-    assert(nav.linear >= 0 && nav.linear <= AUTONAV_SPEED_LINEAR);
+    assert(nav.linear >= 0 && nav.linear <= (nav.bumper ? 75 : AUTONAV_SPEED_LINEAR));
 }
 static void repeat(unsigned n, int mm)
 {
@@ -358,8 +358,138 @@ static void verify_limits(void)
     assert(nav.reason == NAV_RETRY && !nav.linear);
 }
 
+static void bumper_rate_profile(void)
+{
+    for (int dir = -1; dir <= 1; dir += 2) {
+        start(355, 500, 500, false);
+        input.now = input.ir_ms = input.imu_ms = UINT32_MAX - 700;
+        nav_bumper_start(&nav, &input, dir > 0);
+        repeat(2, 500);
+        assert(!nav.yaw_target);
+        tick(0, 500, 500);
+        assert(nav.yaw_target == -dir * 36);
+        for (int j = 0; j < 8; j++)
+            tick(dir * 10, 500, 500);
+        assert(nav.yaw_target == -dir * 13.5f);
+        repeat(6, 500);
+        assert(nav.yaw_target == -dir * 13.5f);
+        repeat(2, 500); /* 350 and 400 ms since the last 3° of progress */
+        assert(nav.yaw_target == -dir * 31);
+        repeat(3, 500);
+        assert(nav.yaw_target == -dir * 13.5f);
+        tick(0, 500, 500);
+        assert(nav.yaw_target == -dir * 31);
+        repeat(22, 500);
+        assert(nav.state == AUTONAV_BLOCKED && nav.reason == NAV_STALLED);
+        assert(!nav.linear && !nav.yaw_target);
+
+        start(0, 500, 500, false);
+        nav_bumper_start(&nav, &input, dir > 0);
+        repeat(3, 500);
+        for (int j = 0; j < 42; j++)
+            tick(dir * 2, 500, 500);
+        /* At 40°/s the motor needs to stop before the remaining 6°. */
+        assert(nav.state == AUTONAV_VERIFYING && !nav.yaw_target);
+    }
+    start(0, 500, 500, false);
+    nav.state = AUTONAV_HEADING_HOLD;
+    assert(nav_relative(&nav, &input, 90));
+    repeat(8, 500);
+    assert(nav.yaw_target == -12); /* Original navigation profile */
+}
+
+static void bumper_dropout(void)
+{
+    for (int fault = 0; fault < 2; fault++) {
+        start(0, 500, 500, false);
+        nav_bumper_start(&nav, &input, true);
+        repeat(5, 500);
+        assert(nav.yaw_target < 0);
+        input.imu_ok = !fault;
+        input.ir_ok = fault;
+        tick(1, 500, 500);
+        assert(!nav.linear && !nav.yaw_target && nav.pending_pairs == 2);
+        input.imu_ok = input.ir_ok = true;
+        nav_update(&nav, &input, 12); /* Duplicate timestamps cannot rearm. */
+        assert(nav.pending_pairs == 2 && !nav.yaw_target);
+        tick(1, 500, 500);
+        assert(nav.pending_pairs == 1 && !nav.yaw_target);
+        tick(1, 500, 500);
+        assert(!nav.pending_pairs && nav.yaw_target < 0);
+        input.imu_ok = !fault;
+        input.ir_ok = fault;
+        tick(0, 500, 500);
+        input.imu_ok = input.ir_ok = true;
+        input.now += 150;
+        tick(0, 500, 500);
+        assert(nav.state == AUTONAV_BLOCKED);
+        assert(nav.reason == (fault ? NAV_MAG_LOST : NAV_IR_LOST));
+        assert(!nav.linear && !nav.yaw_target);
+    }
+    start(0, 500, 500, false);
+    nav_bumper_start(&nav, &input, true);
+    repeat(5, 500);
+    input.ir_ok = false;
+    tick(0, 500, 500);
+    input.ir_ok = true;
+    tick(0, 500, 250);
+    assert(nav.reason == NAV_TOO_CLOSE && nav.state == AUTONAV_BLOCKED);
+
+    start(0, 500, 500, false);
+    nav_bumper_start(&nav, &input, true);
+    repeat(5, 500);
+    input.ir_ms -= 251;
+    nav_update(&nav, &input, 12);
+    assert(nav.reason == NAV_IR_LOST && nav.state == AUTONAV_BLOCKED);
+}
+
+static void bumper_clearance(void)
+{
+    /* Neither phase may fall into the autonomous search/retry pipeline. */
+    const int distances[] = {270, 271, 290, 399, 400};
+    for (unsigned k = 0; k < sizeof(distances) / sizeof(*distances); k++) {
+        int mm = distances[k];
+        start(320, 500, 500, false);
+        nav_bumper_start(&nav, &input, true);
+        repeat(3, 500);
+        for (int j = 0; j < 6; j++)
+            tick(15, mm, 500);
+        assert(nav.state == AUTONAV_VERIFYING && !nav.linear);
+        repeat(12, mm);
+        if (mm <= 270) {
+            assert(nav.state == AUTONAV_BLOCKED && !nav.linear);
+            repeat(50, 500);
+            assert(nav.state == AUTONAV_BLOCKED && !nav.linear);
+        } else {
+            assert(nav.state == AUTONAV_HEADING_HOLD && nav.linear == (mm < 400 ? 60 : 75));
+            input.fast_right = 399;
+            nav_update(&nav, &input, 12);
+            assert(nav.linear == 60);
+            repeat(3, 500);
+            nav_update(&nav, &input, 12);
+            assert(nav.linear == 60);
+            tick(0, 500, 500);
+            assert(nav.linear == 75);
+            input.fast_right = 270;
+            nav_update(&nav, &input, 12);
+            assert(nav.state == AUTONAV_BLOCKED && !nav.linear && !nav.yaw_target);
+        }
+    }
+    start(10, 500, 500, false);
+    input.imu_ok = false;
+    nav_bumper_start(&nav, &input, false);
+    assert(nav.state == AUTONAV_BLOCKED && nav.reason == NAV_MAG_LOST);
+    start(10, 500, 500, false);
+    input.stopped = false;
+    nav_bumper_start(&nav, &input, true);
+    assert(nav.state == AUTONAV_BLOCKED && nav.reason == NAV_DRIVER);
+}
+
 int main(void)
 {
+    bumper_dropout();
+    bumper_rate_profile();
+    bumper_clearance();
     verify_limits();
     gap_tests();
     valid_starts();

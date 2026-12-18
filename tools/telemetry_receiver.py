@@ -25,19 +25,14 @@ from telemetry_stream import frames, rate_hz
 from radar_protocol import NAV_STATES
 import asyncio
 import struct
-import os
-from datetime import datetime
 
 try:
-    from bleak import BleakClient, BleakScanner
+    from bleak import BleakClient, BleakScanner as BleakScanner
 except ImportError:
     print("Please install bleak: pip install bleak")
     exit(1)
 
-# BLE UUIDs for Nordic UART Service (NUS)
-NUS_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
-NUS_RX_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"  # Write to robot
-NUS_TX_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"  # Receive from robot
+from proxi_ble import NUS_RX_UUID, NUS_TX_UUID, NUS_SERVICE_UUID, find_peer, subscribe
 
 # Telemetry packet format (36 bytes, little-endian)
 TELEMETRY_MAGIC = 0xAB
@@ -246,30 +241,8 @@ class TelemetryReceiver:
 
 
 async def find_robot():
-    """Scan for the robot (named 'Ozzy')."""
     print("Scanning for Ozzy...")
-    devices = await BleakScanner.discover(timeout=10.0)
-
-    # Show all discovered devices for debugging
-    print(f"\nFound {len(devices)} BLE devices:")
-    for device in devices:
-        name = device.name or "(no name)"
-        print(f"  - {name}: {device.address}")
-
-    print()
-
-    for device in devices:
-        if device.name == "Ozzy":
-            print(f"Found robot: {device.name} ({device.address})")
-            return device
-
-    # Also try IMU-Sensor (legacy name)
-    for device in devices:
-        if device.name == "IMU-Sensor":
-            print(f"Found robot: {device.name} ({device.address})")
-            return device
-
-    return None
+    return await find_peer(10.0)
 
 
 async def run_console(address: str | None = None, log_file: str | None = None):
@@ -277,6 +250,7 @@ async def run_console(address: str | None = None, log_file: str | None = None):
     print("Kosmos Proxi Telemetry Receiver")
     print("=" * 40)
 
+    ident = ""
     if address:
         device_address = address
         device_name = address
@@ -287,23 +261,25 @@ async def run_console(address: str | None = None, log_file: str | None = None):
             print("Robot not found! Make sure it's powered on and advertising.")
             print("Try connecting BEFORE pairing the Xbox controller.")
             return
-        device_address = device.address
+        device_address = device.device
+        ident = device.ident
         device_name = device.name
 
     receiver = TelemetryReceiver(log_file=log_file)
 
     try:
-        async with BleakClient(device_address) as client:
+        async with BleakClient(device_address, services=[NUS_SERVICE_UUID]) as client:
             print(f"Connected to {device_name}")
 
-            # Enable notifications on NUS TX characteristic
-            await client.start_notify(NUS_TX_UUID, receiver.handle_notification)
-            await client.write_gatt_char(NUS_RX_UUID, b"IRP?", response=True)
-            await asyncio.sleep(.8)
-            if receiver.probe:
+            info = await subscribe(client, receiver.handle_notification, ident)
+            if info is None:
+                await client.write_gatt_char(NUS_RX_UUID, b"IRP?", response=True)
+                await asyncio.sleep(.8)
+            if receiver.probe or (info and info.mode == "P"):
                 print("IR-Messmodus aktiv. Dashboard oder ir-modulation.command verwenden.")
                 return
-            await client.write_gatt_char(NUS_RX_UUID, b"TELEON\n", response=True)
+            if (not info or info.mode == "S") and not receiver.packet_count:
+                await client.write_gatt_char(NUS_RX_UUID, b"TELEON\n", response=True)
             print("Receiving telemetry... (press Ctrl+C to exit)")
 
             # Keep running
@@ -319,7 +295,7 @@ async def run_console(address: str | None = None, log_file: str | None = None):
         receiver.close()
 
 
-def run_gui(address: str | None = None, demo=False, mag_demo=False, fft_demo=False, radar_demo=False, virtual=None):
+def run_gui(address: str | None = None, demo=False, mag_demo=False, fft_demo=False, radar_demo=False, virtual=None, welcome=False, usb=False):
     """Run in GUI mode."""
     try:
         from PyQt6.QtCore import QSettings
@@ -337,20 +313,36 @@ def run_gui(address: str | None = None, demo=False, mag_demo=False, fft_demo=Fal
     app = QApplication([])
     app.setApplicationName("Kosmos Proxi Telemetry")
 
+    prefs = QSettings("ProxiMicro", "Telemetry")
+    if welcome:
+        from telemetry_gui.welcome import Welcome
+        app.setQuitOnLastWindowClosed(False)
+        prompt=Welcome(prefs)
+        if not prompt.exec():
+            return
+        app.setQuitOnLastWindowClosed(True)
+        usb=prompt.choice=="usb"
+        if prompt.choice=="virtual":
+            import native
+            virtual=native.NATIVE/native.filename("virtual-proxi")
+            if not native.FROZEN and not virtual.is_file():
+                virtual=native.compile_helper("virtual-proxi", native.NATIVE)
+
     # Create event loop with qasync
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)
 
+    # qasync pumps the Windows GUI message loop on the BLE thread.
+    import sys
+    if sys.platform=="win32":
+        from bleak.backends.winrt.util import allow_sta
+        allow_sta()
     # Create BLE receiver
     receiver = BLEReceiver(address)
 
     # Create dashboard
-    dashboard = TelemetryDashboard(receiver, settings=QSettings("ProxiMicro", "Telemetry"))
+    dashboard = TelemetryDashboard(receiver, settings=prefs)
     dashboard.show()
-
-    # Start BLE connection in background
-    async def start_ble():
-        await receiver.connect()
 
     if virtual is not None:
         from telemetry_gui.widgets.virtual import VirtualPanel
@@ -388,7 +380,12 @@ def run_gui(address: str | None = None, demo=False, mag_demo=False, fft_demo=Fal
         receiver.probe = Demo()
         receiver.connection_changed.emit(True, "Simulation")
     else:
-        asyncio.ensure_future(start_ble())
+        dashboard.usb_button.setEnabled(True)
+        dashboard.bluetooth.enable(start=not usb)
+        if usb:
+            dashboard.usb.open_tool()
+        elif welcome and not dashboard.bluetooth.job:
+            dashboard.bluetooth.start()
 
     # Run the event loop
     with loop:
@@ -433,13 +430,15 @@ Examples:
     )
 
     demo_mode = parser.add_mutually_exclusive_group()
+    demo_mode.add_argument("--welcome", action="store_true",help="Choose simulator, USB or Bluetooth")
+    demo_mode.add_argument("--usb", action="store_true",help="Open first-install tool without BLE")
     demo_mode.add_argument("--demo", action="store_true", help="IR dashboard simulation without BLE")
     demo_mode.add_argument("--radar-demo", action="store_true", help="Replay polar navigation with firmware code, without hardware")
     demo_mode.add_argument("--fft-demo", action="store_true", help="Three FFT recordings without hardware")
     demo_mode.add_argument("--mag-demo", action="store_true", help="Magnetometer simulation without BLE")
     demo_mode.add_argument("--virtual-proxi", action="store_true", help="Run the virtual firmware and motors offline")
     args = parser.parse_args()
-    if (args.demo or args.mag_demo or args.fft_demo or args.radar_demo or args.virtual_proxi) and (not args.gui or args.address):
+    if (args.welcome or args.usb or args.demo or args.mag_demo or args.fft_demo or args.radar_demo or args.virtual_proxi) and (not args.gui or args.address):
         parser.error("Simulations require --gui without --address")
 
     if args.virtual_proxi:
@@ -448,7 +447,7 @@ Examples:
         with tempfile.TemporaryDirectory() as folder:
             run_gui(virtual=build(folder))
     elif args.gui:
-        run_gui(args.address, args.demo, args.mag_demo, args.fft_demo, args.radar_demo)
+        run_gui(args.address, args.demo, args.mag_demo, args.fft_demo, args.radar_demo, welcome=args.welcome, usb=args.usb)
     else:
         asyncio.run(run_console(args.address, log_file=args.log))
 

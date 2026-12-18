@@ -9,11 +9,9 @@ import math
 import time
 from datetime import datetime
 
-from display_text import LANGUAGES, Message, joined
+from display_text import LANGUAGES, Message, Reading, joined
 from PyQt6.QtCore import QLocale, QTimer
-from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
-    QComboBox,
     QHBoxLayout,
     QMainWindow,
     QVBoxLayout,
@@ -21,7 +19,9 @@ from PyQt6.QtWidgets import (
 )
 
 from .ble_bridge import BLEReceiver
-from .i18n import Button, Group, Label, StatusBar, Tabs, refresh, tooltip, tr
+from .theme import Card, STYLE, AMBER, MINT, dark_palette, icon
+from .navigation import Pages, build_shell
+from .i18n import Button, Label, StatusBar, refresh, tooltip, tr
 from .widgets import (
     CompassWidget,
     HeadingGraphWidget,
@@ -35,6 +35,9 @@ from .widgets import (
     VarianceDisplayWidget,
     YawRateWidget,
 )
+from .widgets.bluetooth import BluetoothDialog
+from .widgets.usb import USBDialog
+from .widgets.inputs import InputLinks
 from .widgets.dance import DanceWidget
 from .widgets.ir_probe import IRProbeWidget
 from .widgets.ir_setup import IRModeBar
@@ -77,7 +80,7 @@ class TelemetryLogger:
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S-%f")
         prefix = "simulation-" if self.virtual else ""
         self.filename = f"{prefix}{timestamp}_telemetrie.csv"
-        self.file = open(self.filename, 'x')
+        self.file = open(self.filename, "x")
         self.file.write(self.CSV_HEADER)
         self.file.flush()
         self.is_logging = True
@@ -104,12 +107,12 @@ class TelemetryLogger:
             return
 
         # Handle target_heading (None -> -1 for CSV)
-        target = pkt.get('target_heading')
+        target = pkt.get("target_heading")
         target = target if target is not None else -1
 
         # Get raw sensor data (tuples)
-        raw_accel = pkt.get('raw_accel', (0, 0, 0))
-        raw_mag = pkt.get('raw_mag', (0, 0, 0))
+        raw_accel = pkt.get("raw_accel", (0, 0, 0))
+        raw_mag = pkt.get("raw_mag", (0, 0, 0))
 
         # Format the CSV line
         pid = self.pid_params
@@ -137,88 +140,14 @@ class TelemetryLogger:
             self.file.flush()
 
 
-# Hacker Green accent color
-ACCENT_COLOR = "#00ff41"  # Matrix green
-ACCENT_DARK = "#00cc33"   # Dimmed green
-
-# Dark theme stylesheet
-DARK_STYLESHEET = """
-QMainWindow {
-    background-color: #0d0d0d;
-}
-QWidget {
-    background-color: #0d0d0d;
-    color: #cccccc;
-}
-QGroupBox {
-    border: 1px solid #2a2a2a;
-    border-radius: 5px;
-    margin-top: 10px;
-    padding-top: 10px;
-    font-weight: bold;
-}
-QGroupBox::title {
-    subcontrol-origin: margin;
-    left: 10px;
-    padding: 0 5px;
-    color: #00ff41;
-}
-QStatusBar {
-    background-color: #0a0a0a;
-    color: #cccccc;
-    border-top: 1px solid #2a2a2a;
-}
-QLabel {
-    color: #cccccc;
-}
-QPushButton#recordButton {
-    background-color: #3c3c3c;
-    border: 2px solid #555555;
-    border-radius: 5px;
-    padding: 5px 15px;
-    color: #cccccc;
-    font-weight: bold;
-}
-QPushButton#recordButton:hover {
-    background-color: #4a4a4a;
-    border-color: #666666;
-}
-QPushButton#recordButton:checked {
-    background-color: #8b0000;
-    border-color: #ff4444;
-    color: #ffffff;
-}
-QPushButton#recordButton:checked:hover {
-    background-color: #a00000;
-}
-QTabWidget::pane {
-    border: 1px solid #2a2a2a;
-    border-radius: 5px;
-    background-color: #0d0d0d;
-}
-QTabWidget::tab-bar {
-    left: 0px;
-}
-QTabBar::tab {
-    background-color: #1a1a1a;
-    color: #666666;
-    border: 1px solid #2a2a2a;
-    border-bottom: none;
-    border-top-left-radius: 5px;
-    border-top-right-radius: 5px;
-    padding: 8px 15px;
-    margin-right: 2px;
-}
-QTabBar::tab:selected {
-    background-color: #0d0d0d;
-    color: #00ff41;
-    border-bottom: 2px solid #00ff41;
-}
-QTabBar::tab:hover:!selected {
-    background-color: #2a2a2a;
-    color: #cccccc;
-}
-"""
+def trend(graph):
+    panel = Card("Kursverlauf", "wave")
+    for title, color in (("●  Ist", MINT), ("●  Soll", AMBER), ("10 s", "#98acbf")):
+        field = Label(title)
+        field.setStyleSheet(f"color:{color};font-size:12px;")
+        panel.head.addWidget(field)
+    panel.body.addWidget(graph, 1)
+    return panel
 
 
 class TelemetryDashboard(QMainWindow):
@@ -228,7 +157,9 @@ class TelemetryDashboard(QMainWindow):
         super().__init__(parent)
 
         self.settings = settings
-        self.language = settings.value("language", "de") if settings is not None else "de"
+        self.language = (
+            settings.value("language", "de") if settings is not None else "de"
+        )
         if self.language not in LANGUAGES:
             self.language = "de"
         self.ble_receiver = ble_receiver
@@ -238,11 +169,18 @@ class TelemetryDashboard(QMainWindow):
         # CSV Logger
         self.logger = TelemetryLogger()
 
-        self.setMinimumSize(1000, 700)
-        self.setStyleSheet(DARK_STYLESHEET)
+        self.setMinimumSize(980, 680)
+        self.resize(1340, 850)
+        self.setPalette(dark_palette())
+        self.setStyleSheet(STYLE)
 
         self._setup_ui()
         self._connect_signals()
+        self.bluetooth = BluetoothDialog(self)
+        self.bluetooth_button.clicked.connect(self.bluetooth.show)
+        self.bluetooth.setPalette(dark_palette())
+        self.usb = USBDialog(self)
+        self.usb_button.clicked.connect(self.usb.open_tool)
         self._last_frame = None
         self._watchdog = QTimer(self)
         self._watchdog.timeout.connect(self._check_data)
@@ -267,6 +205,7 @@ class TelemetryDashboard(QMainWindow):
         self.setLocale(QLocale("de_AT" if self.language == "de" else "en_GB"))
         self.setWindowTitle(tr(self, "Kosmos Proxi Telemetry Dashboard"))
         refresh(self)
+        self.rail.sync()
         self.log_analysis.translate_log()
         self.ir_probe.translate_report()
         self.language_combo.setAccessibleName(tr(self, "Language"))
@@ -278,262 +217,181 @@ class TelemetryDashboard(QMainWindow):
         self.activateWindow()
 
     def _setup_ui(self):
-        """Set up the dashboard UI."""
-        central = QWidget()
-        self.setCentralWidget(central)
-
-        main_layout = QVBoxLayout(central)
-        main_layout.setContentsMargins(10, 10, 10, 10)
-        main_layout.setSpacing(10)
-
-        # Header
-        header = self._create_header()
-        main_layout.addWidget(header)
-
-        # Tab container with overlay for controls
-        tab_container = QWidget()
-        tab_container_layout = QVBoxLayout(tab_container)
-        tab_container_layout.setContentsMargins(0, 0, 0, 0)
-
-        # Tab widget (full width)
-        self.tab_widget = Tabs()
-        tab_container_layout.addWidget(self.tab_widget)
-
-        # Overlay for record button - positioned absolutely
-        self.controls_overlay = QWidget(tab_container)
-        controls_layout = QHBoxLayout(self.controls_overlay)
-        controls_layout.setContentsMargins(0, 0, 0, 0)
-
-        # Record button
-        self.record_button = Button("● REC")
-        self.record_button.setObjectName("recordButton")
-        self.record_button.setCheckable(True)
-        self.record_button.setFixedWidth(80)
-        self.record_button.setFont(QFont("Monospace", 10, QFont.Weight.Bold))
-        self.record_button.clicked.connect(self._on_record_toggle)
-        controls_layout.addWidget(self.record_button)
-
-        self.controls_overlay.adjustSize()
-        self.tab_container = tab_container
-
-        main_layout.addWidget(tab_container, 1)
-
-        # Tab 1: Live Telemetry
-        live_tab = QWidget()
-        self.tab_widget.addTab(live_tab, "Live")
-        self.radar = RadarWidget(self.ble_receiver)
-        self.tab_widget.addTab(self.radar, "IR-Radar")
-        from .widgets.inputs import InputLinks
-        self.links=InputLinks(self)
-        self.tab_widget.addTab(self.links, "Eingaben")
-
-        # Tab 2: Log Analysis
+        rx = self.ble_receiver
+        self.tab_widget = Pages()
+        self.radar = RadarWidget(rx)
+        self.links = InputLinks(self)
         self.log_analysis = LogAnalysisWidget()
-        self.tab_widget.addTab(self.log_analysis, "Loganalyse")
+        self.ir_probe = IRProbeWidget(rx)
+        self.magnetometer = MagnetometerWidget(rx)
+        self.spectrum = SpectrumWidget(rx)
+        self.sounds = SoundsWidget(rx)
+        self.dance = DanceWidget(rx)
+        self.overview = self._overview()
+        self.control_page = self._controller()
+        self.system_page = self._diagnostics()
+        # Navigation is keyed by page, so inserting the virtual field is safe.
+        for page, title in (
+            (self.overview, "Live"),
+            (self.radar, "IR-Radar"),
+            (self.links, "Eingaben"),
+            (self.log_analysis, "Loganalyse"),
+            (self.ir_probe, "IR · P12"),
+            (self.magnetometer, "Magnetometer"),
+            (self.spectrum, "Magnet-FFT"),
+            (self.sounds, "Klang"),
+            (self.dance, "Tanz"),
+            (self.system_page, "System"),
+            (self.control_page, "Kursregler"),
+        ):
+            self.tab_widget.addTab(page, title)
+        build_shell(self)
+        self.statusbar = StatusBar()
+        self.statusbar.setSizeGripEnabled(False)
+        self.setStatusBar(self.statusbar)
+        self.statusbar.showMessage("Disconnected - Starting scan...")
+        self._empty()
 
-        self.ir_probe = IRProbeWidget(self.ble_receiver)
-        self.tab_widget.addTab(self.ir_probe, "IR · P12")
-        self.magnetometer = MagnetometerWidget(self.ble_receiver)
-        self.tab_widget.addTab(self.magnetometer, "Magnetometer")
-        self.spectrum = SpectrumWidget(self.ble_receiver)
-        self.tab_widget.addTab(self.spectrum, "Magnet-FFT")
-        self.sounds = SoundsWidget(self.ble_receiver)
-        self.tab_widget.addTab(self.sounds, "Klang")
-        self.dance = DanceWidget(self.ble_receiver)
-        self.tab_widget.addTab(self.dance, "Tanz")
-
-        # Content area for live telemetry
-        content = live_tab
-        live_layout = QVBoxLayout(content)
-        live_layout.setContentsMargins(0, 5, 0, 0)
-        self.ir_modes = IRModeBar(self.ir_probe.setup_panel)
-        live_layout.addWidget(self.ir_modes)
-        content_layout = QHBoxLayout()
-        live_layout.addLayout(content_layout, 1)
-        content_layout.setContentsMargins(0, 0, 0, 0)
-        content_layout.setSpacing(10)
-
-        # Left column (compass + IR sensors + motors)
-        left_col = QVBoxLayout()
-        left_col.setSpacing(10)
-
-        # Compass
-        compass_group = Group("Compass")
-        compass_layout = QVBoxLayout(compass_group)
+    def _overview(self):
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(14)
+        upper = QHBoxLayout()
+        upper.setSpacing(14)
+        root.addLayout(upper, 3)
+        direction = Card("Heading", "compass")
+        self.mode = Label("—")
+        self.mode.setObjectName("subtle")
+        direction.head.addWidget(self.mode)
         self.compass = CompassWidget()
-        compass_layout.addWidget(self.compass)
-        left_col.addWidget(compass_group)
-
-        # Bottom row (IR + Motors)
-        bottom_left = QHBoxLayout()
-        bottom_left.setSpacing(10)
-
-        # IR Sensors
-        ir_group = Group("IR")
-        ir_layout = QVBoxLayout(ir_group)
-        self.ir_sensors = IRSensorWidget()
-        ir_layout.addWidget(self.ir_sensors)
-        bottom_left.addWidget(ir_group)
-
-        # Motors
-        motor_group = Group("Motors")
-        motor_layout = QVBoxLayout(motor_group)
-        self.motors = MotorOutputWidget()
-        motor_layout.addWidget(self.motors)
-        bottom_left.addWidget(motor_group)
-
-        left_col.addLayout(bottom_left)
-        content_layout.addLayout(left_col, 1)
-
-        # Right column (graph + yaw + orientation + status)
-        right_col = QVBoxLayout()
-        right_col.setSpacing(10)
-
-        # Heading Graph
-        graph_group = Group("Heading History")
-        graph_layout = QVBoxLayout(graph_group)
-        self.heading_graph = HeadingGraphWidget()
-        graph_layout.addWidget(self.heading_graph)
-        right_col.addWidget(graph_group, 2)
-
-        # Middle row (Yaw Rate + Orientation)
-        middle_right = QHBoxLayout()
-        middle_right.setSpacing(10)
-
-        # Yaw Rate
-        yaw_group = Group("Yaw Rate")
-        yaw_layout = QVBoxLayout(yaw_group)
+        direction.body.addWidget(self.compass, 1)
         self.yaw_rate = YawRateWidget()
-        yaw_layout.addWidget(self.yaw_rate)
-        middle_right.addWidget(yaw_group)
-
-        # Orientation
-        orient_group = Group("Orientation")
-        orient_layout = QVBoxLayout(orient_group)
+        self.yaw_rate.setMaximumHeight(56)
+        direction.body.addWidget(self.yaw_rate)
+        upper.addWidget(direction, 2)
+        right = QVBoxLayout()
+        right.setSpacing(14)
+        upper.addLayout(right, 3)
+        infrared = Card("Abstand vorn", "ir")
+        self.ir_toggle = Button("IR-Modi")
+        self.ir_toggle.setCheckable(True)
+        self.ir_toggle.setObjectName("quiet")
+        tooltip(self.ir_toggle, "Messmodus und Leerwert einblenden")
+        infrared.head.addWidget(self.ir_toggle)
+        self.ir_sensors = IRSensorWidget(setup=self.ir_probe.setup_panel)
+        tooltip(
+            self.ir_sensors,
+            "* Messgrenze der IR-Kurve. Dunkle Flächen können wenig Licht reflektieren.",
+        )
+        infrared.body.addWidget(self.ir_sensors, 1)
+        right.addWidget(infrared, 1)
+        instruments = QHBoxLayout()
+        instruments.setSpacing(14)
+        right.addLayout(instruments, 1)
+        drive = Card("Antrieb", "drive")
+        self.motor_status = Label("—")
+        self.motor_status.setObjectName("subtle")
+        drive.head.addWidget(self.motor_status)
+        self.motors = MotorOutputWidget()
+        drive.body.addWidget(self.motors, 1)
+        instruments.addWidget(drive)
+        posture = Card("Lage", "level")
         self.orientation = OrientationWidget()
-        orient_layout.addWidget(self.orientation)
-        middle_right.addWidget(orient_group)
+        posture.body.addWidget(self.orientation, 1)
+        instruments.addWidget(posture)
+        self.ir_modes = IRModeBar(self.ir_probe.setup_panel)
+        self.ir_modes.hide()
+        self.ir_toggle.toggled.connect(self.ir_modes.setVisible)
+        root.addWidget(self.ir_modes)
+        self.heading_graph = HeadingGraphWidget()
+        root.addWidget(trend(self.heading_graph), 2)
+        return page
 
-        right_col.addLayout(middle_right, 1)
-
-        # Bottom row (Status + Thread Stats)
-        bottom_right = QHBoxLayout()
-        bottom_right.setSpacing(10)
-
-        # Status Panel
-        status_group = Group("Status")
-        status_layout = QVBoxLayout(status_group)
-        self.status_panel = StatusPanelWidget()
-        status_layout.addWidget(self.status_panel)
-        bottom_right.addWidget(status_group)
-
-        # Thread Stats
-        thread_group = Group("Threads")
-        thread_layout = QVBoxLayout(thread_group)
-        self.thread_stats = ThreadStatsWidget()
-        tooltip(self.thread_stats, "CPU and stack metrics require a firmware build with thread statistics enabled.")
-        thread_layout.addWidget(self.thread_stats)
-        bottom_right.addWidget(thread_group)
-
-        right_col.addLayout(bottom_right, 1)
-
-        content_layout.addLayout(right_col, 2)
-
-        # Far right column (Variance + PID Tuning)
-        tuning_col = QVBoxLayout()
-        tuning_col.setSpacing(10)
-
-        # Heading Variance Display
-        variance_group = Group("Heading σ")
-        variance_layout = QVBoxLayout(variance_group)
-        self.variance_display = VarianceDisplayWidget()
-        variance_layout.addWidget(self.variance_display)
-        tuning_col.addWidget(variance_group)
-
-        # PID Tuning Panel
-        pid_group = Group("PID Tuning")
-        pid_layout = QVBoxLayout(pid_group)
+    def _controller(self):
+        page = QWidget()
+        root = QHBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(14)
+        parameters = Card("PID-Parameter", "pid")
+        parameters.note(
+            "Werte zuerst vom Proxi lesen. Änderungen werden erst beim Senden übernommen."
+        )
         self.pid_tuning = PIDTuningWidget()
         self.pid_tuning.send_parameters.connect(self._on_send_pid)
         self.pid_tuning.refresh_requested.connect(self._on_refresh_pid)
-        pid_layout.addWidget(self.pid_tuning)
-        tuning_col.addWidget(pid_group)
-
-        tuning_col.addStretch()
-        content_layout.addLayout(tuning_col, 0)  # Minimum width
-
-        # Status bar
-        self.statusbar = StatusBar()
-        self.setStatusBar(self.statusbar)
-        self.statusbar.showMessage("Disconnected - Starting scan...")
-
-        # Rate label in status bar (right side)
-        self.rate_label = Label("0.0 Hz")
-        self.rate_label.setFont(QFont("Monospace", 10))
-        self.rate_label.setStyleSheet("color: #888888;")
-        self.statusbar.addPermanentWidget(self.rate_label)
-
-    def _create_header(self) -> QWidget:
-        """Create the header widget."""
-        header = QWidget()
-        layout = QHBoxLayout(header)
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        # Title
-        title = Label("Kosmos Proxi Telemetry Dashboard")
-        title.setFont(QFont("Monospace", 14, QFont.Weight.Bold))
-        title.setStyleSheet("color: #00ff41;")
-        layout.addWidget(title)
-
-        # Connection status (after title)
-        self.conn_label = Label("Disconnected")
-        self.conn_label.setFont(QFont("Monospace", 10, QFont.Weight.Bold))
-        self.conn_label.setStyleSheet("color: #ff6666; margin-left: 20px;")
-        layout.addWidget(self.conn_label)
-
-        # Record status label (after connection)
-        self.record_label = Label("")
-        self.record_label.setFont(QFont("Monospace", 9))
-        self.record_label.setStyleSheet("color: #888888; margin-left: 15px;")
-        layout.addWidget(self.record_label)
-
-        # Stretch to fill remaining space
-        layout.addStretch()
-        self.language_combo = QComboBox(header)
-        self.language_combo.setObjectName("languageSelector")
-        for code, name in LANGUAGES.items():
-            self.language_combo.addItem(name, code)
-        self.language_combo.setCurrentIndex(self.language_combo.findData(self.language))
-        self.language_combo.currentIndexChanged.connect(
-            lambda: self.set_language(self.language_combo.currentData())
+        parameters.body.addWidget(self.pid_tuning, 1)
+        root.addWidget(parameters, 2)
+        right = QVBoxLayout()
+        right.setSpacing(14)
+        self.tuning_graph = HeadingGraphWidget()
+        right.addWidget(trend(self.tuning_graph), 2)
+        deviation = Card("Streuung der Kursabweichung", "spectrum")
+        self.variance_display = VarianceDisplayWidget()
+        deviation.body.addWidget(self.variance_display, 1)
+        deviation.note(
+            "Die Standardabweichung zeigt, wie ruhig der Proxi den Zielkurs hält. Ohne Zielkurs bleibt das Feld leer."
         )
-        self.language_combo.setMinimumWidth(114)
-        self.language_combo.setStyleSheet(
-            "QComboBox { color:#e4edf4; background:#192c38; border:1px solid #426075;"
-            " border-radius:5px; padding:5px 10px; font-size:13px; }"
-            "QComboBox:focus { border-color:#55e2ad; }"
-            "QComboBox QAbstractItemView { color:#e4edf4; background:#192c38; }"
-        )
-        layout.addWidget(self.language_combo)
+        right.addWidget(deviation, 1)
+        root.addLayout(right, 3)
+        return page
 
-        return header
+    def _diagnostics(self):
+        page = QWidget()
+        root = QHBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(14)
+        state = Card("Gerätestatus", "system")
+        self.status_panel = StatusPanelWidget()
+        state.body.addWidget(self.status_panel, 1)
+        root.addWidget(state, 2)
+        firmware = Card("Prozessor und Speicher", "chip")
+        self.thread_stats = ThreadStatsWidget()
+        firmware.body.addWidget(self.thread_stats, 1)
+        firmware.note(
+            "CPU and stack metrics require a firmware build with thread statistics enabled."
+        )
+        root.addWidget(firmware, 3)
+        return page
+
+    def _empty(self):
+        for instrument in (
+            self.ir_sensors,
+            self.compass,
+            self.motors,
+            self.yaw_rate,
+            self.orientation,
+        ):
+            instrument.setEnabled(False)
+        self.mode.setText("—")
+        self.motor_status.setText("—")
+        self.status_panel.clear_readings()
+        self.thread_stats.reset()
+        self.heading_graph.clear_data()
+        self.tuning_graph.clear_data()
+        self.variance_display.reset()
 
     def _on_record_toggle(self, checked: bool):
         """Handle record button toggle."""
         if checked:
             # Start recording
             filename = self.logger.start()
-            self.record_button.setText("■ STOP")
-            self.record_label.setText(f"{filename}")
-            self.record_label.setStyleSheet("color: #ff4444;")
+            self.record_button.setText("Aufnahme stoppen")
+            self.record_button.setIcon(icon("stop", "#ff898c"))
+            self.record_label.setText("CSV")
+            tooltip(self.record_label, str(filename))
+            self.record_label.setStyleSheet("color: #ff898c;")
             self.statusbar.showMessage(Message("Recording to {}", filename))
         else:
             # Stop recording
             count = self.logger.stop()
-            self.record_button.setText("● REC")
+            self.record_button.setText("Aufnehmen")
+            self.record_button.setIcon(icon("record", "#ff898c"))
             self.record_label.setText(Message("Saved {} pkts", count))
-            self.record_label.setStyleSheet("color: #00cc66;")
-            self.statusbar.showMessage(Message("Recording stopped: {} packets saved", count))
+            self.record_label.setStyleSheet("color: #5ce2bc;")
+            self.statusbar.showMessage(
+                Message("Recording stopped: {} packets saved", count)
+            )
 
     def _connect_signals(self):
         """Connect BLE receiver signals to widget updates."""
@@ -557,14 +415,11 @@ class TelemetryDashboard(QMainWindow):
     def _check_data(self):
         if getattr(self.ble_receiver, "paused", False):
             return
-        if self._last_frame is not None and time.monotonic()-self._last_frame > 1:
+        if self._last_frame is not None and time.monotonic() - self._last_frame > 1:
             self.rate_label.setText("Stale: no packets")
             self.rate_label.setStyleSheet("color: #ff8866;")
             self.status_panel.update_rate(0)
-            self.ir_sensors.setEnabled(False)
-            self.compass.setEnabled(False)
-            self.motors.setEnabled(False)
-            self.variance_display.reset()
+            self._empty()
             self._last_frame = None
 
     def _on_packet(self, pkt: dict):
@@ -577,62 +432,70 @@ class TelemetryDashboard(QMainWindow):
             # Update record label with packet count
             if self.logger.packet_count % 20 == 0:  # Update every ~1 second
                 self.record_label.setText(
-                    f"{self.logger.filename} ({self.logger.packet_count})"
+                    Message("{} samples", self.logger.packet_count)
                 )
 
         self._last_frame = time.monotonic()
         self.ir_sensors.setEnabled(not pkt.get("ir_stale"))
         self.compass.setEnabled(not pkt.get("heading_stale"))
         self.motors.setEnabled(True)
+        self.orientation.setEnabled(True)
+        self.yaw_rate.setEnabled(not pkt.get("heading_stale"))
+        self.mode.setText(
+            pkt["nav_state_name"] if pkt["nav_state_name"] != "DISABLED" else "MANUAL"
+        )
+        self.motor_status.setText("PWM" if pkt["motors_enabled"] else "OFF")
         # Keep stale readings out of statistics and mark the last display as stale.
         stale = []
-        if pkt.get('heading_stale'):
+        if pkt.get("heading_stale"):
             stale.append("Heading")
             self.variance_display.reset()
-            self.heading_graph.add_sample(float("nan"), None, pkt.get('timestamp_ms'))
+            self._sample(float("nan"), None, pkt.get("timestamp_ms"))
         else:
-            self.compass.update_heading(pkt['heading'], pkt['target_heading'])
-            self.heading_graph.add_sample(pkt['heading'], pkt['target_heading'], pkt.get('timestamp_ms'))
-            self.variance_display.add_sample(pkt['heading'], pkt['target_heading'], pkt.get('timestamp_ms'))
-            self.yaw_rate.update_rate(pkt['yaw_rate'])
-        if pkt.get('ir_stale'):
+            self.compass.update_heading(pkt["heading"], pkt["target_heading"])
+            self._sample(pkt["heading"], pkt["target_heading"], pkt.get("timestamp_ms"))
+            self.variance_display.add_sample(
+                pkt["heading"], pkt["target_heading"], pkt.get("timestamp_ms")
+            )
+            self.yaw_rate.update_rate(pkt["yaw_rate"])
+        if pkt.get("ir_stale"):
             stale.append("IR")
         else:
-            self.ir_sensors.update_distances(pkt['ir_left_mm'], pkt['ir_right_mm'])
+            self.ir_sensors.update_distances(pkt["ir_left_mm"], pkt["ir_right_mm"])
 
         # Update motors
-        self.motors.update_motors(pkt['motor_linear'], pkt['motor_angular'])
+        self.motors.update_motors(pkt["motor_linear"], pkt["motor_angular"])
 
         # Update orientation
-        self.orientation.update_orientation(pkt['roll'], pkt['pitch'])
+        self.orientation.update_orientation(pkt["roll"], pkt["pitch"])
 
         # Update status panel
         self.status_panel.update_status(
-            pkt['nav_state_name'],
-            pkt['autonav_enabled'],
-            pkt['motors_enabled']
+            pkt["nav_state_name"], pkt["autonav_enabled"], pkt["motors_enabled"]
         )
-        self.status_panel.update_rate(pkt['rate_hz'])
+        self.status_panel.update_rate(pkt["rate_hz"])
 
         # Update header
-        self.last_rate = pkt['rate_hz']
-        self.rate_label.setText(f"{pkt['rate_hz']:.1f} Hz")
+        self.last_rate = pkt["rate_hz"]
+        self.rate_label.setText(Reading(f"{pkt['rate_hz']:.1f} Hz"))
         if stale:
-            self.rate_label.setText("Stale: " + joined(", ", stale))
+            self.rate_label.setText(Message("Stale: {}", joined(", ", stale)))
             self.rate_label.setStyleSheet("color: #ff8866;")
-        elif pkt['rate_hz'] > 15:
-            self.rate_label.setStyleSheet("color: #00cc66;")
-        elif pkt['rate_hz'] > 5:
-            self.rate_label.setStyleSheet("color: #ffaa00;")
+        elif pkt["rate_hz"] > 15:
+            self.rate_label.setStyleSheet("color: #5ce2bc;")
+        elif pkt["rate_hz"] > 5:
+            self.rate_label.setStyleSheet("color: #ffbf73;")
         else:
-            self.rate_label.setStyleSheet("color: #888888;")
+            self.rate_label.setStyleSheet("color: #98acbf;")
+
+    def _sample(self, heading, target, tick):
+        for graph in (self.heading_graph, self.tuning_graph):
+            graph.add_sample(heading, target, tick)
 
     def _on_thread_stats(self, pkt: dict):
         """Handle incoming thread stats packet."""
         self.thread_stats.update_thread_stats(
-            pkt['thread_name'],
-            pkt['cpu_percent'],
-            pkt['stack_used']
+            pkt["thread_name"], pkt["cpu_percent"], pkt["stack_used"]
         )
 
     def _on_connection_changed(self, connected: bool, device_name: str):
@@ -645,32 +508,40 @@ class TelemetryDashboard(QMainWindow):
         self._send_timer.stop()
         self.pid_tuning.set_sending(False)
         self.logger.set_pid_params({})
-        self.thread_stats.reset()
-        self.heading_graph.clear_data()
-        self.variance_display.reset()
         self.ir_probe.set_connection(connected)
-        self.tab_widget.setTabEnabled(self.tab_widget.indexOf(self.magnetometer), not probe)
+        self.tab_widget.setTabEnabled(
+            self.tab_widget.indexOf(self.magnetometer), not probe
+        )
         self.magnetometer.connection(connected and not probe)
-        for widget in (self.radar,self.spectrum,self.sounds,self.dance):
-            self.tab_widget.setTabEnabled(self.tab_widget.indexOf(widget),not probe)
+        for widget in (self.radar, self.spectrum, self.sounds, self.dance):
+            self.tab_widget.setTabEnabled(self.tab_widget.indexOf(widget), not probe)
             widget.connected(connected and not probe and device_name != "Simulation")
         self.record_button.setEnabled(connected and not probe)
         self.pid_tuning.setEnabled(connected and not probe)
-        self.tab_widget.setTabEnabled(self.tab_widget.indexOf(self.links),not probe)
+        self.tab_widget.setTabEnabled(self.tab_widget.indexOf(self.links), not probe)
+        self.tab_widget.setTabEnabled(
+            self.tab_widget.indexOf(self.control_page), not probe
+        )
         self.tab_widget.setTabEnabled(0, not probe)
         self.status_panel.update_connection(connected, device_name)
-        self.rate_label.setText("P12" if probe else "0.0 Hz")
+        self.rate_label.setText("P12" if probe else "— Hz")
+        self.rate_label.setStyleSheet("color:#98acbf;")
         self.status_panel.update_rate(0)
-        self.ir_sensors.setEnabled(False)
-        self.compass.setEnabled(False)
-        self.motors.setEnabled(False)
+        self._empty()
         if connected:
-            self.conn_label.setText("Offline · Simulation" if device_name == "Simulation" else Message("Connected: {}", device_name))
-            self.conn_label.setStyleSheet("color: #00cc66;")
+            self.conn_label.setText(
+                "Offline · Simulation"
+                if device_name == "Simulation"
+                else Message("Connected: {}", device_name)
+            )
+            self.conn_label.setStyleSheet("color: #5ce2bc;")
             if probe:
                 self.tab_widget.setCurrentWidget(self.ir_probe)
-                self.statusbar.showMessage("P12 · Simulation ohne Bluetooth" if device_name == "Simulation"
-                                           else "P12 · Messmodus aktiv. Antrieb und Regler aus.")
+                self.statusbar.showMessage(
+                    "P12 · Simulation ohne Bluetooth"
+                    if device_name == "Simulation"
+                    else "P12 · Messmodus aktiv. Antrieb und Regler aus."
+                )
             else:
                 self.statusbar.showMessage(Message("Connected to {}", device_name))
                 self._send_pidget_command()
@@ -679,12 +550,16 @@ class TelemetryDashboard(QMainWindow):
                 self.record_button.setChecked(False)
                 self._on_record_toggle(False)
             self.conn_label.setText("Disconnected")
-            self.conn_label.setStyleSheet("color: #ff6666;")
+            self.conn_label.setStyleSheet("color: #ff898c;")
             self.statusbar.showMessage("Disconnected")
 
     def _send_pidget_command(self):
-        if (self.ble_receiver.client and self.ble_receiver.client.is_connected
-                and not self.ble_receiver.probe and not self._pending_pid_params):
+        if (
+            self.ble_receiver.client
+            and self.ble_receiver.client.is_connected
+            and not self.ble_receiver.probe
+            and not self._pending_pid_params
+        ):
             self._awaiting_pid_query = True
             asyncio.ensure_future(self.ble_receiver.send_command("PIDGET"))
             self.pid_tuning.set_status("Querying...", is_error=False)
@@ -692,9 +567,11 @@ class TelemetryDashboard(QMainWindow):
 
     def _pid_query_timeout(self):
         """Handle PID query timeout."""
-        if getattr(self, '_awaiting_pid_query', False):
+        if getattr(self, "_awaiting_pid_query", False):
             self._awaiting_pid_query = False
-            self.pid_tuning.set_status("Query timeout - settings unconfirmed", is_error=True)
+            self.pid_tuning.set_status(
+                "Query timeout - settings unconfirmed", is_error=True
+            )
 
     def _on_refresh_pid(self):
         """Handle manual PID refresh request from user."""
@@ -711,7 +588,7 @@ class TelemetryDashboard(QMainWindow):
         """Handle error."""
         self.statusbar.showMessage(Message("Error: {}", message))
         self.conn_label.setText("Error")
-        self.conn_label.setStyleSheet("color: #ff6666;")
+        self.conn_label.setStyleSheet("color: #ff898c;")
 
     def _on_text_received(self, text: str):
         """Handle text response from robot."""
@@ -725,17 +602,17 @@ class TelemetryDashboard(QMainWindow):
                         key = key.strip().lower()
                         val = float(val.strip())
                         if key == "kp":
-                            params['kp'] = val
+                            params["kp"] = val
                         elif key == "ki":
-                            params['ki'] = val
+                            params["ki"] = val
                         elif key == "kd":
-                            params['kd'] = val
+                            params["kd"] = val
                         elif key == "imax":
-                            params['i_max'] = val
+                            params["i_max"] = val
                         elif key == "dmax":
-                            params['d_max'] = val
+                            params["d_max"] = val
                         elif key == "ymax":
-                            params['yaw_max'] = val
+                            params["yaw_max"] = val
             except (ValueError, IndexError):
                 pass
 
@@ -745,19 +622,28 @@ class TelemetryDashboard(QMainWindow):
                 self.pid_tuning.set_sending(False)
                 self.pid_tuning.set_status("Rejected by robot", is_error=True)
                 return
-            if (set(params) != {"kp", "ki", "kd", "i_max", "d_max", "yaw_max"}
-                    or not all(math.isfinite(x) for x in params.values())):
+            if set(params) != {
+                "kp",
+                "ki",
+                "kd",
+                "i_max",
+                "d_max",
+                "yaw_max",
+            } or not all(math.isfinite(x) for x in params.values()):
                 return
             self.logger.set_pid_params(params)
             # Check if this is a response to our initial query
-            if getattr(self, '_awaiting_pid_query', False) and params:
+            if getattr(self, "_awaiting_pid_query", False) and params:
                 self._awaiting_pid_query = False
                 # Update widget with values from robot
                 self.pid_tuning.set_parameters(params)
                 self._query_timer.stop()
                 from datetime import datetime
+
                 timestamp = datetime.now().strftime("%H:%M:%S")
-                self.pid_tuning.set_status(Message("Loaded from robot @ {}", timestamp), is_error=False)
+                self.pid_tuning.set_status(
+                    Message("Loaded from robot @ {}", timestamp), is_error=False
+                )
                 self.statusbar.showMessage("PID parameters loaded from robot")
                 return
 
@@ -767,12 +653,12 @@ class TelemetryDashboard(QMainWindow):
                 sent = self._pending_pid_params
                 # Check if values match (within tolerance)
                 match = (
-                    abs(params.get('kp', -1) - sent['kp']) < 0.01 and
-                    abs(params.get('ki', -1) - sent['ki']) < 0.001 and
-                    abs(params.get('kd', -1) - sent['kd']) < 0.01 and
-                    abs(params.get('i_max', -1) - sent['i_max']) < 0.1 and
-                    abs(params.get('d_max', -1) - sent['d_max']) < 0.1 and
-                    abs(params.get('yaw_max', -1) - sent['yaw_max']) < 0.1
+                    abs(params.get("kp", -1) - sent["kp"]) < 0.01
+                    and abs(params.get("ki", -1) - sent["ki"]) < 0.001
+                    and abs(params.get("kd", -1) - sent["kd"]) < 0.01
+                    and abs(params.get("i_max", -1) - sent["i_max"]) < 0.1
+                    and abs(params.get("d_max", -1) - sent["d_max"]) < 0.1
+                    and abs(params.get("yaw_max", -1) - sent["yaw_max"]) < 0.1
                 )
 
                 self._pending_pid_params = None
@@ -780,8 +666,11 @@ class TelemetryDashboard(QMainWindow):
 
                 if match:
                     from datetime import datetime
+
                     timestamp = datetime.now().strftime("%H:%M:%S")
-                    self.pid_tuning.set_status(Message("OK @ {}", timestamp), is_error=False)
+                    self.pid_tuning.set_status(
+                        Message("OK @ {}", timestamp), is_error=False
+                    )
                     self.statusbar.showMessage("PID parameters applied successfully")
                 else:
                     self.pid_tuning.set_status("Mismatch!", is_error=True)
@@ -822,35 +711,23 @@ class TelemetryDashboard(QMainWindow):
             self.pid_tuning.set_status("Timeout - no response", is_error=True)
             self.statusbar.showMessage("PID send timeout - no response from robot")
 
-    def _position_controls_overlay(self):
-        """Position the controls overlay in top-right of tab container."""
-        if hasattr(self, 'controls_overlay') and hasattr(self, 'tab_container'):
-            # Just the record button (80px)
-            overlay_width = 85
-            container_width = self.tab_container.width()
-            # Position at top-right, aligned with tab bar
-            self.controls_overlay.setFixedWidth(overlay_width)
-            self.controls_overlay.move(container_width - overlay_width - 10, 3)
-            self.controls_overlay.raise_()
-
     def resizeEvent(self, event):
-        """Handle window resize."""
         super().resizeEvent(event)
-        self._position_controls_overlay()
-
-    def showEvent(self, event):
-        """Handle window show."""
-        super().showEvent(event)
-        # Position overlay after window is shown
-        QTimer.singleShot(0, self._position_controls_overlay)
+        if hasattr(self, "rail"):
+            self.rail.adapt(self.width() < 1160, self.height() < 780)
 
     def closeEvent(self, event):
+        if self.usb.busy:
+            event.ignore()
+            return
         """Handle window close."""
         # Stop recording if active
         if self.logger.is_logging:
             self.record_button.setChecked(False)
             count = self.logger.stop()
-            print(f"Recording stopped on close: {count} packets saved to {self.logger.filename}")
+            print(
+                f"Recording stopped on close: {count} packets saved to {self.logger.filename}"
+            )
 
         if hasattr(self, "virtual_panel"):
             self.virtual_panel.close_robot()
@@ -862,6 +739,9 @@ class TelemetryDashboard(QMainWindow):
         self.radar.timer.stop()
         self.sounds.cleanup()
         self.dance.cleanup()
+        self.bluetooth.hide()
+        if self.bluetooth.job and not self.ble_receiver._running:
+            self.bluetooth.pause()
         if self._exiting or not self.ble_receiver._running:
             event.accept()
             return

@@ -2,8 +2,7 @@
 
 import argparse
 import ctypes as ct
-import subprocess
-import tempfile
+import native
 import wave
 from functools import lru_cache
 from pathlib import Path
@@ -29,24 +28,14 @@ RATE = 48000
 
 @lru_cache(maxsize=1)
 def library():
-    source = (
-        Path(__file__).resolve().parents[1]
-        / "imu_orientation/firmware/src/sound_bank.c"
-    )
-    with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "sounds.so"
-        subprocess.run(
-            ["cc", "-O2", "-std=c11", "-shared", "-fPIC", str(source), "-o", str(path)],
-            check=True,
-        )
-        lib = ct.CDLL(str(path))
-        fn = lib.sound_frame
-        word = ct.POINTER(ct.c_uint16)
-        fn.argtypes = [ct.c_uint, ct.c_uint, ct.c_uint, word, word]
-        fn.restype = ct.c_bool
-        lib.dance_lights.argtypes = [ct.c_uint, ct.c_uint]
-        lib.dance_lights.restype = ct.c_uint32
-        return lib
+    lib = native.library("sounds")
+    fn = lib.sound_frame
+    word = ct.POINTER(ct.c_uint16)
+    fn.argtypes = [ct.c_uint, ct.c_uint, ct.c_uint, word, word]
+    fn.restype = ct.c_bool
+    lib.dance_lights.argtypes = [ct.c_uint, ct.c_uint]
+    lib.dance_lights.restype = ct.c_uint32
+    return lib
 
 
 def bank():

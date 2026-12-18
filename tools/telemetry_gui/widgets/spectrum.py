@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..theme import Card
 from ..i18n import CheckBox, Combo, Plot, tr
 from .bench import BenchSession
 from .magnetometer import DIM, GREEN, button, label
@@ -67,10 +68,9 @@ class SpectrumWidget(QWidget):
             QProgressBar::chunk {background:#55e2ad; border-radius:3px;}
         """)
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 14, 18, 14)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
         head = QHBoxLayout()
-        head.addWidget(label("Magnetfeld · FFT", "#eef5fa", 21, True))
         self.info = label("")
         head.addWidget(self.info, 1)
         self.open_btn = button("Laden", self.open_session)
@@ -132,11 +132,10 @@ class SpectrumWidget(QWidget):
             self.cells.append(row)
         self.warning = label("", COLORS[2], 12)
         chart.addWidget(self.warning)
-        panel = QVBoxLayout()
-        panel.setSpacing(10)
-        body.addSpacing(10)
-        body.addLayout(panel, 2)
-        panel.addWidget(label("Betriebszustände", "#e1ecf5", 17, True))
+        controls = Card("Betriebszustände", "spectrum")
+        body.setSpacing(14)
+        body.addWidget(controls, 2)
+        panel = controls.body
         self.motor = Combo()
         self.motor.addItems(fft.DIRECTIONS)
         panel.addWidget(self.motor)

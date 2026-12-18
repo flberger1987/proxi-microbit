@@ -546,6 +546,382 @@ class DanceTests(unittest.TestCase):
         b.stop()
 
 
+class XboxBumpers(unittest.TestCase):
+    # Xbox report byte 13, before HID button remapping.
+    LB = 0x40
+    RB = 0x80
+
+    def robot(self):
+        bot = Robot(binary)
+        self.addCleanup(bot.close)
+        bot.attach()
+        bot.step(900)
+        return bot
+
+    def stopped(self, bot):
+        self.assertEqual(bot.state["pwm"], [0, 0])
+        self.assertEqual(bot.state["queue"], 0)
+
+    def test_horizontal_sticks_and_diagonal_drive(self):
+        for axis in ("lateral", "right_x"):
+            for sign in (-1, 1):
+                with self.subTest(axis=axis, sign=sign):
+                    bot = self.robot()
+                    bot.hid(**{axis: sign * 9})
+                    bot.step(110)
+                    self.stopped(bot)
+                    bot.hid(**{axis: sign * 85})
+                    bot.step(175)
+                    self.assertGreater(sign * bot.state["turn"], 0)
+                    self.assertEqual(bot.state["walk"], 0)
+                    bot.hid()
+                    bot.step(50)
+                    self.stopped(bot)
+                    vertical = "walk" if axis == "lateral" else "right_y"
+                    bot.hid(**{axis: 70, vertical: sign * 70})
+                    bot.step(150)
+                    self.assertGreater(bot.state["turn"], 0)
+                    self.assertGreater(sign * bot.state["walk"], 0)
+                    bot.hid(buttons=0xc0, **{axis: 70})
+                    self.stopped(bot)
+                    bot.hid(**{axis: 70})
+                    bot.step(100)
+                    self.stopped(bot)
+                    self.assertFalse(bot.state["enabled"])
+                    bot.hid()
+                    self.assertTrue(bot.state["enabled"])
+                    bot.close()
+
+    def test_horizontal_takeover_and_trigger_priority(self):
+        bot = self.robot()
+        bot.start()
+        bot.step(1450)
+        self.assertTrue(bot.state["walk"])
+        bot.hid(right_x=-80)
+        bot.step(110)
+        self.assertEqual(bot.state["nav"], 0)
+        self.assertLess(bot.state["turn"], 0)
+        bot.hid(walk=80, right_x=-80, turn=90)
+        bot.step(140)
+        self.assertGreater(bot.state["turn"], 0)
+        self.assertGreater(bot.state["walk"], 0)
+        bot.hid(lateral=80, right_x=-90)
+        bot.step(140)
+        self.assertGreater(bot.state["turn"], 0)
+        bot.hid()
+        bot.step(100)
+        self.stopped(bot)
+        bot.hid(buttons=self.LB)
+        bot.step(500)
+        bot.hid(buttons=self.LB, right_x=80)
+        bot.step(50)
+        self.stopped(bot)
+        self.assertEqual(bot.state["nav"], 0)
+
+    def test_turn_speed_braking_and_load(self):
+        # Gain, coast, drive time constant, minimum effective PWM, deadline.
+        for gain, coast, tau, threshold, deadline in (
+            (100, 200, 600, 0, 4500),
+            (150, 350, 600, 0, 4000),
+            (230, 110, 100, 0, 3500),
+            (100, 200, 600, 70, 7000),
+        ):
+            for button, sign in ((self.LB, 1), (self.RB, -1)):
+                with self.subTest(gain=gain, load=threshold, button=button):
+                    bot = self.robot()
+                    bot.command(f"response {gain} {coast}")
+                    bot.command(f"drive_tau {tau}")
+                    bot.command(f"turn_threshold {threshold}")
+                    bot.hid(buttons=button)
+                    bot.step(50)
+                    bot.hid()
+                    peak = 0
+                    for _ in range(deadline // 50 - 1):
+                        bot.step(50)
+                        self.assertFalse(bot.state["walk"])
+                        peak = max(peak, abs(bot.state["turn"]))
+                        self.assertLess(sign * bot.state["angle"], 94)
+                        if bot.state["nav"] == 0:
+                            break
+                    self.assertGreaterEqual(peak, 90)
+                    self.assertEqual(bot.state["nav"], 0)
+                    self.stopped(bot)
+                    bot.step(700)
+                    self.assertAlmostEqual(sign * bot.state["angle"], 90, delta=3)
+                    bot.close()
+
+    def test_turn_rechecks_one_bad_sample_but_never_restarts_a_walk(self):
+        for fault, symbol in ((2, "I"), (4, "M")):
+            with self.subTest(fault=fault):
+                bot = self.robot()
+                bot.hid(buttons=self.RB)
+                bot.step(850)
+                self.assertTrue(bot.state["turn"])
+                bot.command(f"fault {fault}")
+                bot.step(50)
+                self.stopped(bot)
+                bot.command("fault 0")
+                bot.step(5000)
+                self.assertEqual(bot.state["walk"], 80)
+                self.assertAlmostEqual(bot.state["angle"], -90, delta=6)
+                bot.command(f"fault {fault}")
+                bot.step(100)
+                self.stopped(bot)
+                self.assertEqual(bot.state["stop_icon"], symbol)
+                bot.command("fault 0")
+                bot.step(1200)
+                self.stopped(bot)
+                self.assertEqual(bot.state["nav"], 8)
+                bot.close()
+
+    def test_held_turn_with_reflection_and_range_change(self):
+        from ir_fit import device_fit
+        from telemetry_gui.widgets.ir_points import point_row
+
+        rows = [point_row(cm, 3, [(n+1, side, 1, 3600, 6, 400, 6, 5, mv, 0)
+                                 for side in ("L", "R")])
+                for n, (cm, mv) in enumerate(((10, 2900), (20, 750), (25, 390),
+                                             (30, 250), (40, 115), (50, 65)))]
+        fit = device_fit(rows)
+        for button in (self.LB, self.RB):
+            with self.subTest(button=button):
+                bot = self.robot()
+                self.assertTrue(fit.confirms(bot.nus(fit.test_command)[0].decode()))
+                bot.command("echo 250000 250000")
+                bot.step(1200)
+                bot.hid(buttons=button)
+                bot.step(5000)
+                self.assertEqual(bot.state["walk"], 68)
+                bot.command("echo 65000 65000")
+                bot.step(1500)
+                self.assertEqual(bot.state["walk"], 80)
+                bot.command("echo 250000 65000")
+                bot.step(120)
+                self.assertEqual(bot.state["walk"], 68)
+                bot.command("echo 250000 2900000")
+                bot.step(120)
+                self.stopped(bot)
+                self.assertEqual(bot.state["fast"][1], 100)
+                self.assertEqual(bot.state["stop_icon"], "!")
+                bot.command("echo 65000 65000")
+                bot.step(1500)
+                self.stopped(bot)
+                bot.close()
+
+    def test_tap_both_directions_across_north(self):
+        from telemetry_gui.ble_bridge import parse_telemetry
+
+        for button, sign in ((self.LB, 1), (self.RB, -1)):
+            with self.subTest(button=button):
+                bot = self.robot()
+                bot.command(f"disturb {-sign * 30}")
+                bot.step(3200)
+                start = bot.state["angle"]
+                heading = bot.state["heading"]
+                bot.hid(buttons=button)
+                bot.step(65)
+                self.stopped(bot)
+                bot.hid()  # A release before motion still requests the turn.
+                frames = bot.step(350)
+                self.assertEqual(bot.state["nav"], 2)
+                targets = [parse_telemetry(p)["target_heading"] for p in frames if p[0] == 171]
+                self.assertAlmostEqual(targets[-1], (heading + sign * 90) % 360, delta=.2)
+                bot.step(15000)
+                self.assertEqual(bot.state["nav"], 0)
+                self.stopped(bot)
+                self.assertAlmostEqual(bot.state["angle"] - start, sign * 90, delta=6)
+                self.assertEqual((bot.state["x"], bot.state["y"]), (0, 0))
+
+    def test_hold_once_and_release_even_without_repeat_reports(self):
+        for button, sign in ((self.LB, 1), (self.RB, -1)):
+            with self.subTest(button=button):
+                bot = self.robot()
+                bot.hid(buttons=button)
+                states = set()
+                for i in range(310):
+                    if i % 7 == 0:
+                        bot.hid(buttons=button)
+                    bot.step(50)
+                    states.add(bot.state["nav"])
+                    if bot.state["walk"]:
+                        break
+                    self.assertEqual((bot.state["x"], bot.state["y"]), (0, 0))
+                self.assertEqual(states, {2, 6, 1})
+                self.assertEqual(bot.state["pwm"][0], 80)
+                self.assertAlmostEqual(bot.state["angle"], sign * 90, delta=6)
+                bot.step(4000)
+                self.assertEqual(bot.state["nav"], 1)
+                self.assertEqual(bot.state["walk"], 80)
+                self.assertGreater(sign * bot.state["y"], 200)
+                bot.hid()
+                self.stopped(bot)
+                bot.step(1000)
+                self.assertEqual(bot.state["nav"], 0)
+                self.stopped(bot)
+
+    def test_release_while_verifying_revokes_forward_motion(self):
+        bot = self.robot()
+        bot.hid(buttons=self.LB)
+        for _ in range(260):
+            bot.step(50)
+            if bot.state["nav"] == 6:
+                break
+        self.assertEqual(bot.state["nav"], 6)
+        bot.hid()
+        bot.step(2000)
+        self.assertEqual(bot.state["nav"], 0)
+        self.stopped(bot)
+        self.assertEqual((bot.state["x"], bot.state["y"]), (0, 0))
+
+    def test_emergency_chord_and_neutral_rearm(self):
+        bot = self.robot()
+        bot.hid(buttons=self.LB)
+        bot.step(75)
+        self.stopped(bot)
+        bot.hid(buttons=self.LB | self.RB)
+        self.stopped(bot)
+        bot.hid(buttons=self.RB)
+        bot.step(1000)
+        self.stopped(bot)
+        self.assertFalse(bot.state["enabled"])
+        bot.hid()
+        bot.hid(buttons=self.RB)
+        bot.step(500)
+        self.assertTrue(bot.state["turn"])
+        bot.hid(buttons=self.LB | self.RB)
+        self.stopped(bot)
+        bot.hid()
+        bot.step(1500)
+        self.stopped(bot)
+
+    def test_interruption_never_restarts_or_scans(self):
+        for event in ("pad 0", "fault 1", "fault 2", "fault 3", "fault 6",
+                      "key 1 1", "hid 0000", "stick", "dpad", "menu", "reverse"):
+            with self.subTest(event=event):
+                bot = self.robot()
+                bot.hid(buttons=self.LB)
+                bot.step(500)
+                self.assertTrue(bot.state["turn"])
+                if event == "stick":
+                    bot.hid(walk=80)
+                elif event == "dpad":
+                    bot.hid(dpad=1)
+                elif event == "menu":
+                    bot.hid(buttons=0x800)
+                elif event == "reverse":
+                    bot.hid(buttons=self.RB)
+                else:
+                    bot.command(event)
+                bot.step(3900 if event=="fault 1" else 350)
+                self.stopped(bot)
+                self.assertIn(bot.state["nav"], (0,8))
+                bot.command("fault 0")
+                bot.step(1400)
+                self.stopped(bot)
+                self.assertEqual((bot.state["x"], bot.state["y"]), (0, 0))
+                bot.close()
+
+    def test_forward_stops_on_obstacle_no_detour_or_late_restart(self):
+        bot = self.robot()
+        bot.hid(buttons=self.RB)
+        bot.step(9500)
+        self.assertEqual(bot.state["walk"], 80)
+        bot.command("fault 6")
+        bot.step(150)
+        self.stopped(bot)
+        self.assertEqual(bot.state["nav"], 8)
+        bot.command("fault 0")
+        for _ in range(6):
+            bot.hid(buttons=self.RB)
+            bot.step(350)
+            self.stopped(bot)
+        bot.hid()
+        bot.step(500)
+        self.stopped(bot)
+
+    def test_held_on_connection_and_blocked_starts(self):
+        bot = self.robot()
+        bot.command("pad 0")
+        bot.command("pad 1")
+        bot.hid(buttons=self.LB)
+        bot.hid(buttons=self.LB)
+        bot.step(800)
+        self.stopped(bot)
+        bot.hid()
+        bot.command("fault 6")
+        bot.step(300)
+        bot.hid(buttons=self.LB)
+        bot.step(400)
+        self.stopped(bot)
+        self.assertEqual(bot.state["nav"], 8)
+        bot.hid()
+        bot.command("fault 0")
+        bot.step(1400)
+        bot.hid(buttons=self.RB)
+        bot.step(550)
+        self.assertEqual(bot.state["nav"], 2)
+        bot.stop()
+
+
+class Startup(unittest.TestCase):
+    def test_first_boot_events_are_read_only_and_survive_reconnect(self):
+        from boot_report import BootTimes, parse_boot
+
+        with Robot(binary, early_boot=True) as bot:
+            first = parse_boot(bot.nus("BOOT?")[0].decode())
+            self.assertEqual(first, BootTimes(0, 0, 0, 100, 100, None))
+            bot.step(25)
+            bot.nus("VER")
+            once = bot.nus("BOOT?")[0]
+            self.assertEqual(parse_boot(once.decode()).version_query, 125)
+            bot.command("link 0")
+            bot.step(250)
+            bot.command("link 1")
+            bot.nus("VER")
+            self.assertEqual(bot.nus("BOOT?")[0], once)
+            self.assertEqual(bot.state["pwm"], [0, 0])
+            self.assertEqual(bot.state["ota"], 0)
+        for packet in ("BOOT:1,2,3", "BOOT:1,0,20,30,40,50,bad", "BOOT:1,-2,2,3,4,5,6",
+                       "BOOT:2,1,2,3,4,5,6", "BOOT:1,2147483648,2,3,4,5,6"):
+            self.assertIsNone(parse_boot(packet))
+
+    def test_version_available_before_ir_warmup(self):
+        with Robot(binary, early_boot=True) as bot:
+            self.assertEqual(bot.state["ms"], 100)
+            self.assertFalse(bot.state["enabled"])
+            self.assertEqual(bot.state["pwm"], [0, 0])
+            self.assertTrue(bot.nus("VER")[0].startswith(b"VER:1.0.0-ble.57,SLOT:A,"))
+            self.assertFalse(bot.state["valid"][0])
+            bot.step(1750)
+            self.assertTrue(all(bot.state["valid"]))
+            self.assertFalse(bot.state["enabled"])
+            self.assertEqual(bot.state["pwm"], [0, 0])
+
+    def test_reconnect_during_checkmark_requires_neutral(self):
+        with Robot(binary, early_boot=True) as bot:
+            bot.command("pad 1")
+            bot.hid(walk=100, lateral=90)
+            bot.step(100)
+            self.assertFalse(bot.state["enabled"])
+            self.assertEqual(bot.state["pwm"], [0, 0])
+            bot.hid()
+            bot.step(1300)
+            self.assertEqual(bot.state["robot"], 2)
+            self.assertEqual(bot.state["pwm"], [0, 0])
+            self.assertTrue(bot.state["enabled"])
+
+    def test_no_autonomous_start_with_cold_ir(self):
+        with Robot(binary, early_boot=True) as bot:
+            bot.attach()
+            bot.hid(buttons=0x40)
+            bot.step(100)
+            self.assertEqual(bot.state["nav"], 8)
+            self.assertEqual(bot.state["pwm"], [0, 0])
+            bot.step(2000)
+            self.assertEqual(bot.state["pwm"], [0, 0])
+            self.assertEqual(bot.state["nav"], 8)
+
+
 class Integrated(unittest.TestCase):
     def setUp(self):
         self.bot = b = Robot(binary)
@@ -944,7 +1320,7 @@ class Integrated(unittest.TestCase):
     def test_nus_requests_and_audio(self):
         b = self.bot
         for cmd, prefix in [
-            ("VER", "VER:1.0.0-ble.43"),
+            ("VER", "VER:1.0.0-ble.57"),
             ("CAL", "CAL:BUSY"),
             ("PIDGET", "PID:KP="),
             ("PID:KP=1,KI=0.1,KD=0.2,IMAX=1,DMAX=2,YMAX=10", "PID:KP=1.00"),
@@ -985,13 +1361,13 @@ def image(slot=1, length=5011):
     base = (0x2000, 0x3F000)[slot]
     return (
         struct.pack("<II", 0x20010000, base + 65)
-        + b"FWVER=1.0.0-ble.43\0"
+        + b"FWVER=1.0.0-ble.57\0"
         + bytes(range(256)) * ((length + 255) // 256)
     )[:length]
 
 
 def manifest(data, op=1):
-    return struct.pack("<BBII16s", 240, op, len(data), zlib.crc32(data), b"1.0.0-ble.43")
+    return struct.pack("<BBII16s", 240, op, len(data), zlib.crc32(data), b"1.0.0-ble.57")
 
 
 def block(index, data):
@@ -1011,6 +1387,485 @@ class Flash(unittest.IsolatedAsyncioTestCase):
         self.data = image()
         self.tmp = folder.name
 
+    def test_ota_interlocks_gamepad_and_keyboard_through_resume(self):
+        for source in ("turn", "keyboard", "pad"):
+            with self.subTest(source=source), Robot(binary) as b:
+                b.attach()
+                b.step(900)
+                InputAndIRTests.connect_keyboard(b)
+                b.hid()
+                if source == "turn":
+                    b.hid(buttons=64)
+                elif source == "keyboard":
+                    b.command("kb 82")
+                else:
+                    b.hid(walk=80)
+                b.step(350)
+                self.assertTrue(any(b.state["pwm"]))
+                self.assertEqual(response(b, b"\xf0\x03")[1], 4)
+                self.assertTrue(any(b.state["pwm"]))
+                self.assertEqual(response(b, manifest(b""))[1], 16)
+                self.assertTrue(any(b.state["pwm"]))
+                self.assertEqual(response(b, manifest(self.data))[1], 1)
+                self.assertEqual(b.state["pwm"], [0, 0])
+                self.assertFalse(b.state["enabled"])
+                self.assertEqual(b.state["nav"], 0)
+                self.assertEqual(b.state["queue"], 0)
+                self.assertTrue(b.state["connected"])
+                b.command("link 0")
+                for _ in range(3):
+                    b.hid()
+                    b.hid(walk=90)
+                    b.command("kb 0")
+                    b.command("kb 82")
+                    b.step(100)
+                    self.assertFalse(b.state["enabled"])
+                    self.assertEqual(b.state["pwm"], [0, 0])
+                b.command("link 1")
+                self.assertEqual(response(b, manifest(self.data, 8))[1], 1)
+                self.assertEqual(response(b, b"\xf0\x04")[1], 0)
+                b.hid(walk=90)
+                b.command("kb 82")
+                b.step(200)
+                self.assertFalse(b.state["enabled"])
+                self.assertEqual(b.state["pwm"], [0, 0])
+                b.hid()
+                b.command("kb 0")
+                b.hid(walk=80)
+                b.step(100)
+                self.assertGreater(b.state["walk"], 0)
+
+    def test_backup_cannot_replay_keyboard_or_gamepad(self):
+        with Robot(binary, self.flash) as b:
+            data = image(length=224)
+            self.assertEqual(response(b, manifest(data))[1], 1)
+            self.assertEqual(response(b, block(1, data))[1], 2)
+            self.assertEqual(response(b, b"\xf0\x05")[1], 5)
+        with Robot(binary, self.flash) as b:
+            b.attach()
+            b.step(900)
+            InputAndIRTests.connect_keyboard(b)
+            b.hid()
+            b.command("kb 82")
+            b.step(100)
+            self.assertTrue(b.state["walk"])
+            self.assertEqual(response(b, b"\xf0\x06")[1], 1)
+            self.assertFalse(b.state["enabled"])
+            for index, expected in ((1, 16), (0, 7), (1, 8)):
+                b.hid(walk=80)
+                b.command("kb 82")
+                b.step(100)
+                self.assertEqual(b.state["pwm"], [0, 0])
+                packet = response(b, struct.pack("<BBH", 240, 7, index))
+                self.assertEqual(packet[1], expected)
+            b.command("kb 82")
+            b.step(400)
+            self.assertFalse(b.state["enabled"])
+            b.hid()
+            b.command("kb 0")
+            b.command("kb 82")
+            b.step(100)
+            self.assertEqual(b.state["walk"], 80)
+
+    def test_checkpoint_error_is_reported(self):
+        with Robot(binary) as b:
+            data = image(length=4096 * 7)
+            self.assertEqual(response(b, manifest(data))[1], 1)
+            for i in range(1, 128):
+                self.assertEqual(response(b, block(i, data))[1], 2)
+            b.command("fault 12")  # Fail the checkpoint write after data verification.
+            self.assertEqual(response(b, block(128, data)), b"\xf0\x03\x80\x00\x04")
+            self.assertEqual(b.state["slot"], 0)
+            self.assertFalse(b.state["enabled"])
+            self.assertEqual(b.state["ota"], 0)
+
+    def test_page_reuse_blank_tail_padding_and_wear(self):
+        data = image(length=4096 * 3 + 17)
+        old = bytearray(b"\xff" * (512 * 1024))
+        start = 0x3f000
+        # Identical first page, blank second, mismatched third. The last
+        # page matches the 17-byte payload but contains stale padding.
+        old[start:start+4096] = data[:4096]
+        old[start+8192:start+16384] = bytes(8192)
+        old[start+12288:start+12288+17] = data[-17:]
+        self.flash.write_bytes(old)
+        with Robot(binary, self.flash) as b:
+            self.assertEqual(response(b, manifest(data))[1], 1)
+            self.assertEqual(b.state["flash_ops"], [0, 0, 1, 1])
+            for i in range(1, (len(data)+223)//224+1):
+                self.assertEqual(response(b, block(i, data))[1], 2)
+            self.assertEqual(b.state["flash_ops"], [2, 33, 1, 2])
+            self.assertEqual(response(b, b"\xf0\x05")[1], 5)
+            self.assertEqual(b.state["flash_ops"], [2, 33, 2, 2])
+        raw = self.flash.read_bytes()
+        self.assertEqual(raw[start:start+16384], data.ljust(16384, b"\xff"))
+        self.assertEqual(raw[:start], old[:start])
+        self.assertEqual(raw[0x7e000:], old[0x7e000:])
+
+    async def test_stage_without_reboot_and_activate_later(self):
+        for size in (256, 384, 512):
+            with self.subTest(batch=size):
+                path = Path(self.tmp) / f"flash-{size}.bin"
+                data = image(length=4096 * 2 + 17)
+                expected = 2 * ((4096 + size - 1) // size) + 1
+                with (Robot(binary, path) as b, contextlib.redirect_stdout(io.StringIO()),
+                      patch.object(ota, "tqdm")):
+                    b.attach()
+                    b.step(900)
+                    client = ota.OtaUploader()
+                    client.client = b
+                    b.notify = client._notification_handler
+                    self.assertTrue(await client.upload_firmware(
+                        data, "1.0.0-ble.57", flash_batch=size, stage_only=True))
+                    self.assertEqual(client.last_timing["flash_batch"], size)
+                    self.assertTrue(client.last_timing["staged"])
+                    self.assertEqual(b.state["flash_ops"], [0, expected, 1, 2])
+                    self.assertEqual(b.state["pwm"], [0, 0])
+                    self.assertFalse(b.state["enabled"])
+                    self.assertEqual(b.state["slot"], 0)
+                    self.assertEqual(b.state["slots"], [1, 0])
+                    self.assertEqual(b.state["ota"], 4)
+                    self.assertFalse(b.state["reboot"])
+                    self.assertEqual(response(b, b"\xf0\x05")[1], 16)
+                    self.assertFalse(b.state["reboot"])
+                    self.assertEqual(b.state["robot"], 2)
+                    b.command("pad 0")
+                self.assertEqual(path.read_bytes()[0x3f000:0x3f000+len(data)], data)
+                # A power cycle between staging and activation keeps the old image.
+                with (Robot(binary, path) as b, contextlib.redirect_stdout(io.StringIO()),
+                      patch.object(ota, "tqdm")):
+                    self.assertEqual(b.state["slot"], 0)
+                    self.assertEqual(b.state["ota"], 4)
+                    client = ota.OtaUploader()
+                    client.client = b
+                    b.notify = client._notification_handler
+                    self.assertFalse(await client.upload_firmware(
+                        data[:-1], "1.0.0-ble.57", resume_from=1))
+                    self.assertFalse(b.state["reboot"])
+                    self.assertTrue(await client.upload_firmware(
+                        data, "1.0.0-ble.57", resume_from=1))
+                    self.assertEqual(client.last_timing["payload_bytes"], 0)
+                    self.assertEqual(b.state["flash_ops"][0:2], [0, 0])
+                    self.assertEqual((b.state["slot"], b.state["reboot"]), (1, 1))
+
+    def test_batch_is_bounded_and_resume_returns_to_256(self):
+        data = image(length=8192)
+        with Robot(binary) as b:
+            for n in (0, 1, 255, 257, 513, 1024, 4096, 65535):
+                self.assertEqual(response(b, manifest(data) + struct.pack("<H", n)),
+                                 b"\xf0\x10\x07")
+            self.assertEqual(b.state["flash_ops"], [0, 0, 0, 0])
+            self.assertEqual(response(b, manifest(data) + struct.pack("<H", 512))[1], 1)
+            for i in range(1, 20):
+                self.assertEqual(response(b, block(i, data))[1], 2)
+            self.assertEqual(b.state["flash_ops"][1], 8)
+            b.command("link 0")
+            b.command("link 1")
+            self.assertEqual(response(b, manifest(data, 8) + struct.pack("<H", 512))[1], 16)
+            self.assertEqual(response(b, manifest(data, 8))[1], 1)
+            for i in range(20, 38):
+                self.assertEqual(response(b, block(i, data))[1], 2)
+            self.assertEqual(b.state["flash_ops"][1], 8 + 16)
+            self.assertEqual(response(b, b"\xf0\x0a"), b"\xf0\x0a")
+            self.assertFalse(b.state["reboot"])
+
+    def test_stage_checks_crc_vector_and_inactive_slot(self):
+        data = image(length=227)
+        for actual, code in ((image(0, 227), 16), (data[:-1] + b"x", 6)):
+            with self.subTest(code=code), Robot(binary) as b:
+                self.assertEqual(response(b, manifest(data) + struct.pack("<H", 512))[1], 1)
+                for i in range(1, 3):
+                    self.assertEqual(response(b, block(i, actual))[1], 2)
+                self.assertEqual(response(b, b"\xf0\x0a")[1], code)
+                self.assertFalse(b.state["reboot"])
+                self.assertEqual((b.state["slot"], b.state["slots"]), (0, [1, 0]))
+
+    async def test_full_crc_returns_both_values_even_when_all_pages_are_skipped(self):
+        # Preload the *wrong* bytes in B, then send them with valid block CRCs.
+        # Only the full comparison with INIT can catch this mismatch.
+        want = self.data
+        for stage, offset in ((False, 4095), (True, len(want) - 1)):
+            actual = bytearray(want)
+            actual[offset] ^= 1
+            flash = bytearray(b"\xff" * (512 * 1024))
+            flash[0x3f000:0x3f000 + len(actual)] = actual
+            self.flash.write_bytes(flash)
+            with self.subTest(stage=stage), Robot(binary, self.flash) as b:
+                self.assertEqual(response(b, manifest(want) + struct.pack("<H", 512))[1], 1)
+                for i in range(1, (len(want) + 223) // 224 + 1):
+                    self.assertEqual(response(b, block(i, actual))[1], 2)
+                self.assertEqual(b.state["flash_ops"][:2], [0, 0])
+                client = ota.OtaUploader()
+                client.client = b
+                b.notify = client._notification_handler
+                with contextlib.redirect_stdout(io.StringIO()):
+                    result = await client.validate(stage_only=stage)
+                self.assertEqual(result, (False, (zlib.crc32(want), zlib.crc32(actual))))
+                self.assertEqual((b.state["slot"], b.state["slots"]), (0, [1, 0]))
+                self.assertFalse(b.state["reboot"])
+
+    async def test_no_silent_fallback_to_reboot_or_unsupported_write_size(self):
+        with Robot(binary) as b, contextlib.redirect_stdout(io.StringIO()):
+            client = ota.OtaUploader()
+            client.client = b
+            def legacy(sender, packet):
+                if packet.startswith(b"VER:"):
+                    packet = b"VER:1.0.0-ble.50,SLOT:A,A:50,B:49,WIN:8\r\n"
+                client._notification_handler(sender, packet)
+            b.notify = legacy
+            for kwargs in (dict(stage_only=True), dict(flash_batch=512),
+                           dict(flash_batch=384), dict(flash_batch=4096)):
+                self.assertFalse(await client.upload_firmware(self.data, "1.0.0-ble.57", **kwargs))
+            self.assertEqual(b.state["flash_ops"], [0, 0, 0, 0])
+            self.assertEqual(b.state["ota"], 0)
+            client._send_command = AsyncMock(return_value=b"\xf0\x05")
+            self.assertEqual(await client.validate(stage_only=True), (False, None))
+            self.assertEqual(client._send_command.await_count, 1)
+            self.assertEqual(client._send_command.await_args.args[0], b"\xf0\x0a")
+
+    def test_late_erase_error_and_corrupt_tail_block_commit(self):
+        data = image(length=4096)
+        for fault in (8, 9, 13):
+            memory = bytearray(b"\xff" * (512 * 1024))
+            memory[0x3f000:0x40000] = bytes(4096)
+            self.flash.write_bytes(memory)
+            with self.subTest(fault=fault), Robot(binary, self.flash) as b:
+                self.assertEqual(response(b, manifest(data))[1], 1)
+                for i in range(1, 19):
+                    self.assertEqual(response(b, block(i, data))[1], 2)
+                b.command(f"fault {fault}")
+                self.assertEqual(response(b, block(19, data)), b"\xf0\x03\x13\x00\x04")
+                self.assertEqual(b.state["slot"], 0)
+                self.assertFalse(b.state["enabled"])
+                self.assertFalse(b.state["reboot"])
+
+    def test_torn_checkpoint_preserves_previous_verified_pages(self):
+        data = image(length=61001)
+        with Robot(binary, self.flash) as b:
+            self.assertEqual(response(b, manifest(data))[1], 1)
+            for i in range(1, 257):
+                self.assertEqual(response(b, block(i, data))[1], 2)
+            self.assertEqual(b.state["flash_ops"], [0, 14 * 16, 1, 3])
+        raw = bytearray(self.flash.read_bytes())
+        raw[0x7d000 + 2 * 44 + 40] ^= 1  # Damage the CRC of checkpoint 256.
+        self.flash.write_bytes(raw)
+        with Robot(binary, self.flash) as b:
+            self.assertEqual(response(b, manifest(data, 8))[4:6], b"\x80\x00")
+            for i in range(129, 257):
+                self.assertEqual(response(b, block(i, data))[1], 2)
+            # Already identical pages are verified again without reprogramming.
+            self.assertEqual(b.state["flash_ops"], [0, 0, 0, 1])
+        with Robot(binary, self.flash) as b:
+            self.assertEqual(response(b, manifest(data, 8))[4:6], b"\x00\x01")
+            for i in range(257, (len(data)+223)//224+1):
+                self.assertEqual(response(b, block(i, data))[1], 2)
+            self.assertEqual(response(b, b"\xf0\x05")[1], 5)
+        self.assertEqual(self.flash.read_bytes()[0x3f000:0x3f000+len(data)], data)
+
+    def test_last_ack_can_be_repeated(self):
+        data = image(length=311)
+        with Robot(binary) as b:
+            self.assertEqual(response(b, manifest(data))[1], 1)
+            for i in (1, 1, 2, 2):
+                self.assertEqual(response(b, block(i, data)), struct.pack("<BBH", 240, 2, i))
+            self.assertEqual(response(b, b"\xf0\x05")[1], 5)
+
+    async def test_ack_paces_data_and_mtu_checked_before_init(self):
+        client = ota.OtaUploader()
+        client._send_command = AsyncMock(return_value=b"\xf0\x02\x01\x00")
+        with patch.object(ota.asyncio, "sleep", new=AsyncMock()) as sleep:
+            self.assertTrue(await client.send_block(1, bytes(224)))
+            sleep.assert_not_awaited()
+        client.client = unittest.mock.Mock()
+        client.client.services.get_characteristic.return_value.max_write_without_response_size = 182
+        self.assertFalse(await client.upload_firmware(self.data, "1.0.0-ble.57"))
+        self.assertEqual(client._send_command.await_count, 1)
+        self.assertEqual(ota.OtaError.describe(3), "SIZE_ERROR")
+        self.assertEqual(ota.OtaError.describe(4), "FLASH_ERROR")
+        self.assertEqual(ota.OtaError.describe(99), "UNKNOWN")
+
+    async def test_status_reports_build_without_resuming_and_abort_is_explicit(self):
+        from types import SimpleNamespace
+        with Robot(binary) as b, contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(response(b, manifest(self.data))[1], 1)
+            b.command("link 0")
+            b.command("link 1")
+            client = ota.OtaUploader()
+            client.client = b
+            b.notify = client._notification_handler
+            with (patch.object(ota, "OtaUploader", return_value=client),
+                  patch.object(client, "connect", new=AsyncMock(return_value=True)),
+                  patch.object(client, "disconnect", new=AsyncMock())):
+                args = SimpleNamespace(address=None, abort=False)
+                self.assertEqual(await ota.main_status(args), 0)
+                self.assertIn("VER:1.0.0-ble.57,SLOT:A", output.getvalue())
+                self.assertEqual(b.state["ota"], 4)
+                args.abort = True
+                self.assertEqual(await ota.main_status(args), 0)
+                self.assertEqual(b.state["ota"], 0)
+                self.assertFalse(b.state["enabled"])
+
+    async def test_ota_scan_and_transport_failures(self):
+        from types import SimpleNamespace
+        device = SimpleNamespace(name=ota.DEVICE_NAME, address="virtual")
+        client = ota.OtaUploader()
+        with (contextlib.redirect_stdout(io.StringIO()),
+              patch.object(ota.BleakScanner, "discover", new=AsyncMock()) as scan,
+              patch.object(ota, "BleakClient") as factory):
+            scan.return_value = {"x": (device, None), "y": (device, None)}
+            self.assertFalse(await client.connect())
+            factory.assert_not_called()
+            scan.return_value = {"x": (device, None)}
+            radio = factory.return_value
+            radio.is_connected = True
+            radio.connect = AsyncMock()
+            radio.start_notify = AsyncMock()
+            radio.stop_notify = AsyncMock()
+            radio.disconnect = AsyncMock()
+            radio.services.get_service.return_value = None
+            self.assertFalse(await client.connect())
+            radio.disconnect.assert_awaited_once()
+            radio.services.get_service.return_value = True
+            self.assertTrue(await client.connect())
+            self.assertIs(factory.call_args.args[0], device)
+            radio.write_gatt_char = AsyncMock(side_effect=ota.BleakError("disconnected"))
+            self.assertIsNone(await client.query_version())
+            self.assertIsNone(await client.query_status())
+            await client.disconnect()
+            self.assertFalse(client.connected)
+
+    async def test_ota_backup_errors_and_retry_pacing(self):
+        client = ota.OtaUploader()
+        ready = struct.pack("<BBIH", 240, 1, 8, 1)
+        payload = b"abcdefgh"
+        chunk = struct.pack("<BBHH", 240, 7, 0, ota.crc16_ccitt(payload)) + payload
+        with (contextlib.redirect_stdout(io.StringIO()), patch.object(ota, "tqdm"),
+              patch.object(ota.asyncio, "sleep", new=AsyncMock())):
+            for replies in ([None], [ready[:-1]], [ready[:-2]+b"\x03\x00"], [ready, None],
+                            [ready, b"\xf0\x08"], [ready, chunk[:-1]],
+                            [ready, chunk[:-1]+b"x"], [ready, chunk, b"\xf0\x08"]):
+                client._send_command = AsyncMock(side_effect=replies)
+                self.assertIsNone(await client.backup_firmware())
+            ack = b"\xf0\x02\x01\x00"
+            for bad in (None, b"\xf0\x03\x01\x00\x01", b"\xf0\x02\x02\x00"):
+                client._send_command = AsyncMock(side_effect=[bad, ack])
+                self.assertTrue(await client.send_block(1, payload))
+                self.assertEqual(client._send_command.await_count, 2)
+            for rejection in (b"\xf0\x10\x05", b"\xf0\x03\x01\x00\x04"):
+                client._send_command = AsyncMock(return_value=rejection)
+                self.assertFalse(await client.send_block(1, payload))
+                self.assertEqual(client._send_command.await_count, 1)
+
+    def test_receive_queue_during_flash_stall_and_link_loss(self):
+        with Robot(binary) as b:
+            self.assertEqual(response(b, manifest(self.data))[1], 1)
+            b.command("pause_ota 1")
+            for n in range(1, 9):
+                self.assertEqual(b.nus(block(n, self.data)), [])
+            self.assertEqual(b.nus(b"\xf0\x03"), [])  # Reserved ninth entry
+            self.assertEqual(b.nus(block(9, self.data)), [])  # Overflow
+            packets = b.command("pause_ota 0")
+            self.assertEqual(packets[:8], [struct.pack("<BBH", 240, 2, n) for n in range(1, 9)])
+            self.assertEqual(packets[8][:6], b"\xf0\x04\x03\x01\x08\x00")
+            self.assertEqual(len(packets), 9)
+            self.assertEqual(response(b, block(9, self.data))[1], 2)
+            b.command("pause_ota 1")
+            b.nus(block(10, self.data))
+            b.nus(b"\xf0\x04")
+            b.command("link 0")
+            b.command("link 1")
+            self.assertEqual(b.command("pause_ota 0"), [])
+            self.assertEqual(response(b, b"\xf0\x03")[:6], b"\xf0\x04\x04\x01\x09\x00")
+
+    async def test_ram_probe_checks_crc_without_flash_or_motion(self):
+        with Robot(binary, self.flash) as b:
+            client = ota.OtaUploader()
+            client.client = b
+            b.notify = client._notification_handler
+            before = await client.query_status()
+            for width in (1, 2, 4, 8):
+                self.assertGreater(await client.benchmark(31, width), 0)
+            self.assertEqual(await client.query_status(), before)
+            self.assertEqual(b.state["pwm"], [0, 0])
+            self.assertFalse(b.state["reboot"])
+            packet = ota.data_frame(99, b"x", ota.OtaCommand.TEST)
+            self.assertEqual(response(b, packet[:-1]), b"\xf0\x10\x03")
+            self.assertEqual(response(b, packet[:-1]+b"x"), b"\xf0\x10\x01")
+            self.assertEqual(response(b, manifest(self.data))[1], 1)
+            self.assertEqual(response(b, packet), b"\xf0\x10\x05")
+            self.assertEqual((await client.query_status())["last_block"], 0)
+
+    async def test_bounded_window_and_serial_fallback(self):
+        self.assertEqual(ota.receiver_window(None), 1)
+        self.assertEqual(ota.receiver_window("VER:1.0.0-ble.46,SLOT:B"), 1)
+        self.assertEqual(ota.receiver_window("VER:1.0.0-ble.47,SLOT:A"), 2)
+        self.assertEqual(ota.receiver_window("VER:test,SLOT:A,WIN:99"), 8)
+        for loss in ("none", "command", "reply", "crc", "last", "wrong_manifest"):
+            with (self.subTest(loss=loss), Robot(binary) as b,
+                  contextlib.redirect_stdout(io.StringIO()), patch.object(ota, "tqdm"),
+                  patch.object(ota, "OTA_TIMEOUT_FAST", .1)):
+                client = ota.OtaUploader()
+                client.client = b
+                peak = 0
+                failed = False
+                async def write(uuid, data, response=True):
+                    nonlocal failed, peak
+                    if data.startswith(b"\xf0\x02"):
+                        n = int.from_bytes(data[2:4], "little")
+                        peak = max(peak, n-client.last_block_acked)
+                        if n == 3 and not failed and loss in ("command", "crc"):
+                            failed = True
+                            if loss == "command":
+                                return
+                            data = data[:-1] + bytes([data[-1]^1])
+                    b.nus(data)
+
+                def notify(sender, data):
+                    nonlocal failed
+                    if not failed and (
+                        (loss in ("reply", "wrong_manifest") and data == b"\xf0\x02\x03\x00") or
+                        (loss == "last" and data == b"\xf0\x02\x17\x00")
+                    ):
+                        failed = True
+                        return
+                    if loss == "wrong_manifest" and data.startswith(b"\xf0\x04"):
+                        data = data[:12] + bytes([data[12]^1]) + data[13:]
+                    client._notification_handler(sender, data)
+                b.notify = notify
+                b.write_gatt_char = write
+                ok = await client.upload_firmware(self.data, "1.0.0-ble.57")
+                self.assertEqual(ok, loss != "wrong_manifest")
+                self.assertEqual(b.state["reboot"], ok)
+                self.assertEqual(peak, 8)
+                self.assertEqual(failed, loss != "none")
+                self.assertEqual(client.recoveries, int(loss not in ("none", "wrong_manifest")))
+                self.assertIsNone(client._responses)
+
+    async def test_windowed_backup_replays_missing_notification(self):
+        with (Robot(binary, self.flash) as b, contextlib.redirect_stdout(io.StringIO()),
+              patch.object(ota, "tqdm")):
+            client = ota.OtaUploader()
+            client.client = b
+            b.notify = client._notification_handler
+            self.assertTrue(await client.upload_firmware(self.data, "1.0.0-ble.57"))
+        with (Robot(binary, self.flash) as b, contextlib.redirect_stdout(io.StringIO()),
+              patch.object(ota, "tqdm")):
+            client = ota.OtaUploader()
+            client.client = b
+            misses = 0
+            def notify(sender, data):
+                nonlocal misses
+                if data.startswith(b"\xf0\x07\x02\x00"):
+                    misses += 1
+                    if misses == 1:
+                        return
+                client._notification_handler(sender, data)
+            b.notify = notify
+            await client.query_version()
+            self.assertEqual(await client.backup_firmware(), self.data)
+            self.assertEqual(misses, 2)
+            self.assertEqual(b.state["ota"], 0)
+
     async def test_real_uploader_backup_and_slot_guard(self):
         with (
             Robot(binary, self.flash) as b,
@@ -1025,10 +1880,14 @@ class Flash(unittest.IsolatedAsyncioTestCase):
             path = Path(self.tmp) / "test.bin"
             path.write_bytes(self.data)
             data, version = ota.load_firmware(str(path))
-            self.assertEqual(version, "1.0.0-ble.43")
+            self.assertEqual(version, "1.0.0-ble.57")
             self.assertFalse(await client.upload_firmware(image(0), version))
             self.assertEqual(b.state["ota"], 0)
             self.assertTrue(await client.upload_firmware(data, version))
+            measured = client.last_timing
+            self.assertEqual((measured["payload_bytes"], measured["window"]), (len(data), 8))
+            self.assertAlmostEqual(measured["total_s"], sum(measured[k] for k in
+                                   ("init_s", "transfer_s", "validation_s")))
             self.assertEqual((b.state["slot"], b.state["reboot"]), (1, 1))
         with (
             Robot(binary, self.flash) as b,
@@ -1038,7 +1897,7 @@ class Flash(unittest.IsolatedAsyncioTestCase):
             client = ota.OtaUploader()
             client.client = b
             b.notify = client._notification_handler
-            self.assertEqual(b.state["versions"], [0, 43])
+            self.assertEqual(b.state["versions"], [0, 57])
             self.assertEqual(await client.backup_firmware(), self.data)
             self.assertEqual(b.state["ota"], 0)
             self.assertEqual((await client.query_status())["target_slot"], 0)
@@ -1073,9 +1932,9 @@ class Flash(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status["last_block"], 128)
             self.assertEqual(status["received_size"], 128 * 224)
             self.assertEqual(b.state["ota"], 4)
-            self.assertFalse(await client.upload_firmware(data[:-1], "1.0.0-ble.43", 150))
-            self.assertTrue(await client.upload_firmware(data, "1.0.0-ble.43", 150))
-            self.assertEqual(b.state["versions"], [0, 43])
+            self.assertFalse(await client.upload_firmware(data[:-1], "1.0.0-ble.57", 150))
+            self.assertTrue(await client.upload_firmware(data, "1.0.0-ble.57", 150))
+            self.assertEqual(b.state["versions"], [0, 57])
         self.assertEqual(self.flash.read_bytes()[0x3F000 : 0x3F000 + len(data)], data)
 
     def test_disconnect_resume_and_reboot_before_validation(self):
@@ -1108,7 +1967,9 @@ class Flash(unittest.IsolatedAsyncioTestCase):
             ]:
                 self.assertEqual(response(b, cmd)[1], 16)
             b.attach()
-            self.assertEqual(response(b, manifest(data))[1], 16)
+            self.assertEqual(response(b, manifest(data))[1], 1)
+            self.assertFalse(b.state["enabled"])
+            self.assertEqual(response(b, b"\xf0\x04")[1], 0)
             b.command("pad 0")
             for fault in (7, 8):
                 b.command(f"fault {fault}")
@@ -1244,6 +2105,117 @@ class VirtualUI(unittest.IsolatedAsyncioTestCase):
         win.close()
         self.assertIsNone(v.bot)
 
+    async def test_advertised_name_and_legacy_scan_fallback(self):
+        from telemetry_gui import ble_bridge as bridge
+        from types import SimpleNamespace
+        rx = BLEReceiver()
+        current = SimpleNamespace(name=None, address="virtual")
+        legacy = SimpleNamespace(name="IMU-Sensor", address="old")
+        async def scan(test, timeout):
+            self.assertEqual(timeout, rx.SCAN_TIMEOUT)
+            self.assertFalse(test(legacy, SimpleNamespace(local_name=None)))
+            self.assertFalse(test(current, SimpleNamespace(local_name="Ozzy clone")))
+            self.assertTrue(test(current, SimpleNamespace(local_name="Ozzy")))
+            return current
+        async def scan_old(test, timeout):
+            test(legacy, SimpleNamespace(local_name=None))
+            return None
+        with patch.object(bridge.BleakScanner, "find_device_by_filter", scan):
+            self.assertIs(await rx._find_robot(), current)
+        with patch.object(bridge.BleakScanner, "find_device_by_filter", scan_old):
+            self.assertIs(await rx._find_robot(), legacy)
+
+    async def test_reconnect_uses_fresh_discovery_after_private_address_changes(self):
+        from types import SimpleNamespace
+        from telemetry_gui import ble_bridge as bridge
+
+        rx = BLEReceiver()
+        rx.RECONNECT_DELAY = 60  # a successful session must skip failure backoff
+        peers = [SimpleNamespace(name="Ozzy", address=n) for n in ("first", "second")]
+        opened = []
+        rx.target = "1234ABCD"
+        def advertised(key):
+            return SimpleNamespace(local_name="Ozzy",
+                service_data={bridge.NUS_SERVICE_UUID: bytes.fromhex(key)[::-1]})
+
+        class Client:
+            is_connected = True
+
+            def __init__(self, device, *, services, disconnected_callback):
+                opened.append(device)
+                self.lost = disconnected_callback
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                if len(opened) >= 2:
+                    rx.auto_reconnect = False
+
+            async def start_notify(self, uuid, callback):
+                self.notify = callback
+
+            async def write_gatt_char(self, uuid, data, response):
+                assert data == b"LINK?"
+                self.notify(None, b"LINK:1,1234ABCD,15000,0,400,247,N\r\n")
+                asyncio.get_running_loop().call_later(.01, self.lost, self)
+
+        async def scan(test, timeout):
+            device = peers[len(opened)]
+            self.assertFalse(test(device, advertised("01234567")))
+            self.assertFalse(test(device, None))
+            self.assertTrue(test(device, advertised(rx.target)))
+            return device
+        changes = []
+        rx.connection_changed.connect(lambda on, name: changes.append(on))
+        with (
+            patch.object(bridge.BleakScanner, "find_device_by_filter", scan),
+            patch.object(bridge, "BleakClient", Client),
+        ):
+            await asyncio.wait_for(rx.connect(), 1)
+        self.assertEqual(opened, peers)
+        self.assertEqual(changes, [True, False, True, False])
+
+    async def test_firmware_link_report_and_telemetry_recovery(self):
+        from proxi_ble import Peer, parse_link
+        with Robot(binary) as b:
+            info = parse_link(b.nus("LINK?")[0])
+            self.assertEqual((info.ident, info.interval_us, info.latency, info.timeout_ms,
+                              info.mtu, info.mode), ("1234ABCD", 30000, 0, 4000, 247, "N"))
+            b.nus("TELEOFF")
+            self.assertEqual(parse_link(b.nus("LINK?")[0]).mode, "S")
+            rx = BLEReceiver()
+            rx.client = b
+            rx.peer = Peer(b, "Ozzy", info.ident)
+            await rx._subscribe()
+            self.assertEqual(rx.link.ident, info.ident)
+            self.assertEqual(parse_link(b.nus("LINK?")[0]).mode, "N")
+            b.step(180)
+            self.assertGreater(rx.packet_count, 0)
+            self.assertFalse(any(b.state["pwm"]))
+
+    async def test_boot_times_in_dashboard_and_cli(self):
+        with Robot(binary) as b:
+            rx = BLEReceiver()
+            win = TelemetryDashboard(rx)
+            self.addCleanup(win.close)
+            rx.client = b
+            b.notify = rx._handle_notification
+            rx.connection_changed.emit(True, "Virtueller Proxi")
+            await win.links._read_diagnostics()
+            self.assertFalse(win.links.boot.isHidden())
+            self.assertIn("10000 ms", win.links.boot.text())
+            rx.connection_changed.emit(False, "")
+            self.assertTrue(win.links.boot.isHidden())
+            client = ota.OtaUploader()
+            client.client = b
+            b.notify = client._notification_handler
+            self.assertEqual((await client.query_boot()).link, 10000)
+            # InputLinks now requests VER to gate dashboard pairing by build.
+            self.assertEqual((await client.query_boot()).version_query, 10000)
+            await client.query_version()
+            self.assertIsNotNone((await client.query_boot()).version_query)
+
     async def test_connect_retry_fragments_disconnect_no_physical_radio(self):
         from types import SimpleNamespace
 
@@ -1252,7 +2224,10 @@ class VirtualUI(unittest.IsolatedAsyncioTestCase):
         rx = BLEReceiver()
         rx.RECONNECT_DELAY = 0
         device = SimpleNamespace(name="Ozzy", address="local")
-        found = AsyncMock(side_effect=[[], [device]])
+        async def discover(test, timeout):
+            if found.await_count > 1 and test(device, None):
+                return device
+        found = AsyncMock(side_effect=discover)
         changes = []
         errors = []
         frames = []
@@ -1262,7 +2237,7 @@ class VirtualUI(unittest.IsolatedAsyncioTestCase):
         with Robot(binary) as b:
 
             class Client:
-                def __init__(self, address):
+                def __init__(self, address, **kwargs):
                     self.address = address
 
                 async def __aenter__(self):
@@ -1272,7 +2247,7 @@ class VirtualUI(unittest.IsolatedAsyncioTestCase):
                     pass
 
             with (
-                patch.object(bridge.BleakScanner, "discover", found),
+                patch.object(bridge.BleakScanner, "find_device_by_filter", found),
                 patch.object(bridge, "BleakClient", Client),
             ):
                 task = asyncio.create_task(rx.connect())
@@ -1302,10 +2277,11 @@ class VirtualUI(unittest.IsolatedAsyncioTestCase):
     async def test_console_receiver_scan_and_stop(self):
         from types import SimpleNamespace
 
+        device = SimpleNamespace(name="Ozzy", address="local")
         with Robot(binary) as b, contextlib.redirect_stdout(io.StringIO()):
 
             class Client:
-                def __init__(self, address):
+                def __init__(self, address, **kwargs):
                     pass
 
                 async def __aenter__(self):
@@ -1322,8 +2298,8 @@ class VirtualUI(unittest.IsolatedAsyncioTestCase):
             with (
                 patch.object(
                     console.BleakScanner,
-                    "discover",
-                    AsyncMock(return_value=[SimpleNamespace(name="Ozzy", address="local")]),
+                    "find_device_by_filter",
+                    AsyncMock(side_effect=lambda test, timeout: device if test(device, None) else None),
                 ),
                 patch.object(console, "BleakClient", Client),
                 patch.object(console.asyncio, "sleep", fast),
@@ -1727,14 +2703,78 @@ class InputAndIRTests(unittest.IsolatedAsyncioTestCase):
             d.connected(False)
             win.close()
 
-    async def test_keyboard_driving_release_timeout_disconnect_and_arbitration(self):
+    @staticmethod
+    def connect_keyboard(b):
+        for _ in range(2):
+            b.command("key 0 1")
+            b.step(100)
+            b.command("key 0 0")
+            b.step(100)
+        b.command("kb 0")
+
+    async def test_held_keyboard_stops_and_never_replays(self):
+        for stop in ("kb 0", "kb 41", "kb 44", "kb 1", "kb 81",
+                     f"kb {(81 << 16) | 82}", "key 1 1", "kb -1", "kb -2"):
+            with self.subTest(stop=stop), Robot(binary) as b:
+                self.connect_keyboard(b)
+                b.command("kb 82")
+                b.step(2300)
+                self.assertEqual(b.state["pwm"], [80, 0])
+                b.command(stop)
+                self.assertEqual(b.state["pwm"], [0, 0])
+                b.step(1100)
+                self.assertEqual(b.state["pwm"], [0, 0])
+                if stop not in ("kb 0", "kb -1", "kb -2"):
+                    b.command("key 1 0")
+                    b.command("kb 82")
+                    b.step(125)
+                    self.assertEqual(b.state["pwm"], [0, 0])
+                    b.command("kb 0")
+                    b.command("kb 82")
+                    b.step(100)
+                    self.assertEqual(b.state["pwm"], [80, 0])
+                    b.command("kb 0")
+
+    async def test_keyboard_cannot_arm_a_missing_motor_driver(self):
         with Robot(binary) as b:
-            for _ in range(2):
-                b.command("key 0 1")
-                b.step(100)
-                b.command("key 0 0")
-                b.step(100)
+            b.command("motor_missing")
+            self.connect_keyboard(b)
+            for key in (82, 79):
+                b.command(f"kb {key}")
+                b.step(1600)
+                self.assertFalse(b.state["enabled"])
+                self.assertEqual(b.state["pwm"], [0, 0])
+                self.assertEqual(b.state["queue"], 0)
+                b.command("kb 0")
+
+    async def test_keyboard_watchdog_survives_main_stall_and_release(self):
+        with Robot(binary) as b:
+            self.connect_keyboard(b)
+            b.command("kb 79")
+            b.step(1700)
+            self.assertEqual(b.state["pwm"], [0, 80])
+            b.command("pause_main 1")
+            b.step(850)
+            self.assertEqual(b.state["pwm"], [0, 0])
+            b.command("pause_main 0")
+            b.step(850)
+            b.command("kb 79")
+            b.step(100)
+            self.assertEqual(b.state["pwm"], [0, 0])
             b.command("kb 0")
+            b.command("kb 79")
+            b.step(100)
+            self.assertEqual(b.state["pwm"], [0, 80])
+            b.command("suspend 1")
+            b.command("kb 0")
+            self.assertEqual(b.state["pwm"], [0, 0])
+            b.command("suspend 0")
+            b.step(900)
+            self.assertEqual(b.state["pwm"], [0, 0])
+
+    async def test_keyboard_driving_release_disconnect_and_arbitration(self):
+        with Robot(binary) as b:
+            self.connect_keyboard(b)
             for key, move, turn in [
                 (82, 1, 0),
                 (20, 1, 0),
@@ -1747,13 +2787,15 @@ class InputAndIRTests(unittest.IsolatedAsyncioTestCase):
                 (7, 0, 1),
             ]:
                 b.command(f"kb {key}")
-                b.step(75)
-                self.assertEqual(b.state["pwm"], [88 * move, 88 * turn])
+                # One physical press. No repeat events across either old timeout.
+                for elapsed in (75, 400, 400, 1200):
+                    b.step(elapsed)
+                    self.assertEqual(b.state["pwm"], [80 * move, 80 * turn])
                 b.command("kb 0")
                 self.assertEqual(b.state["pwm"], [0, 0])
                 for option in (0x04, 0x40):
                     b.command(f"kb {(option << 8) | key}")
-                    b.step(75)
+                    b.step(1000)
                     self.assertEqual(b.state["pwm"], [68 * move, 68 * turn])
                     b.command("kb 0")
                     self.assertEqual(b.state["pwm"], [0, 0])
@@ -1761,10 +2803,10 @@ class InputAndIRTests(unittest.IsolatedAsyncioTestCase):
             b.step(350)
             b.command("kb 82")
             b.step(180)
-            self.assertEqual(b.state["pwm"], [0, 0])
+            self.assertEqual(b.state["pwm"], [80, 0])
             b.command("kb 82")
-            b.step(50)
-            self.assertEqual(b.state["pwm"], [0, 0])
+            b.step(5000)
+            self.assertEqual(b.state["pwm"], [80, 0])
             b.command("kb 0")
             b.command("kb 81")
             b.step(50)

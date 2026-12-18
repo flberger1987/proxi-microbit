@@ -344,10 +344,9 @@ class RadarWidget(QWidget):
             QSlider::handle:horizontal {background:#71cffc; width:13px; margin:-5px 0; border-radius:6px;}
         """)
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
         top = QHBoxLayout()
-        top.addWidget(label("Lokale Umgebung", WHITE, 21, True))
         self.mode = label("", MINT, 13, True)
         top.addWidget(self.mode, 1)
         self.follow = CheckBox("Fahrtrichtung oben")
@@ -652,7 +651,17 @@ class RadarWidget(QWidget):
                 if j < 2
                 else (f"{value:.0f}°" if value is not None else "—")
             )
-        if f["chosen"] != 255 and known:
+        if state == 8 and f["reason"] in (2, 12, 13, 19):
+            if f["reason"] == 12:
+                self.selection.setText("I · Infrarot")
+                self.choice.setText("Visier prüfen und auf zwei aktuelle IR-Werte warten.")
+            elif f["reason"] == 13:
+                self.selection.setText("M · Kompass")
+                self.choice.setText("Proxi ruhig halten und Magnetfeld prüfen.")
+            else:
+                self.selection.setText("! · Abstand prüfen")
+                self.choice.setText("LB/RB braucht zum Gehen beidseits mehr als 27 cm.")
+        elif f["chosen"] != 255 and known:
             self.selection.setText(
                 Message(
                     "Gewählt   ·   {}", rel(f["origin"] + 20 * f["chosen"], f["origin"])
@@ -689,13 +698,13 @@ class RadarWidget(QWidget):
                 else "Helle Quadrate zeigen die beiden aktuellen IR-Werte."
             )
         if state == 8:
-            warning = "Stopp verriegelt. Mit ↑ neu prüfen oder manuell übernehmen."
+            warning = "Stopp. Erst Umgebung prüfen, dann erneut steuern."
         elif not flags & 2 or not flags & 4:
             warning = "Sensorwerte fehlen. Keine verlässliche Projektion."
         elif flags & 16 and known:
             warning = "Vorheriger Scan · während der Fahrt nur zur Orientierung."
         elif flags & 128:
-            warning = "Rasche Annäherung · Tempo reduziert."
+            warning = "Tempo reduziert · Abstand prüfen."
         else:
             warning = "* 55 cm ist die Messgrenze. Ein schwaches Echo kann auch eine dunkle Fläche sein."
         self.alert.setText(warning)

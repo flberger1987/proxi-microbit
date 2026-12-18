@@ -11,53 +11,110 @@ struct segment {
 };
 #define REST(n) {0, 0, n, 0, 0}
 #define TONE(f, n, v) {f, f, n, v, 0}
-static const struct segment bank[SOUND_COUNT][12] = {
-    [SOUND_PAIRING_START] =
-        {{620, 980, 15, 85, 0}, REST(4), {970, 1680, 20, 90, 0}, REST(8), TONE(1568, 9, 65)},
-    [SOUND_CONNECTED] = {TONE(784, 11, 88),
-                         TONE(1175, 12, 95),
-                         {1470, 1568, 23, 100, 18},
-                         REST(7),
-                         TONE(2349, 9, 60)},
-    [SOUND_DISCONNECTED] = {{1568, 1175, 14, 92, 0}, REST(4), {988, 523, 36, 82, 16}},
-    [SOUND_OBSTACLE] =
-        {{1047, 1568, 11, 100, 0}, REST(7), {1047, 1568, 11, 100, 0}, REST(7), TONE(1047, 14, 100)},
-    [SOUND_BUTTON_PRESS] = {{1850, 980, 6, 74, 0}, REST(2), TONE(1397, 5, 50)},
-    [SOUND_ERROR] = {TONE(784, 15, 100), REST(5), {740, 390, 40, 94, 44}},
-    [SOUND_CHIRP] = {{710, 1250, 15, 95, 0},
-                     {1250, 880, 9, 80, 0},
-                     REST(8),
-                     {1030, 2100, 21, 100, 28},
-                     {2100, 1850, 10, 75, 15},
-                     REST(5),
-                     TONE(2489, 7, 60)},
-    [SOUND_TRILL] = {TONE(659, 7, 95),
-                     TONE(988, 7, 88),
-                     TONE(1319, 8, 90),
-                     REST(5),
-                     TONE(1568, 8, 100),
-                     TONE(1319, 7, 90),
-                     TONE(988, 7, 87),
-                     REST(4),
-                     {784, 1976, 20, 98, 35},
-                     REST(4),
-                     TONE(1568, 10, 65)},
-    [SOUND_CALIBRATION_BEEP] = {TONE(1568, 8, 62)},
-    [SOUND_CALIBRATION_DONE] = {TONE(1047, 10, 82),
-                                TONE(1319, 10, 84),
-                                TONE(1568, 13, 91),
-                                REST(4),
-                                {1960, 2093, 36, 96, 23},
-                                REST(6),
-                                TONE(1568, 11, 66)},
-    [SOUND_STARTUP] = {{330, 660, 20, 80, 0},
-                       REST(4),
-                       TONE(784, 11, 88),
-                       TONE(988, 11, 91),
-                       TONE(1175, 18, 98),
-                       REST(6),
-                       {1320, 2093, 18, 100, 0},
-                       {2093, 1976, 22, 82, 19}},
+/* Terminated phrases need no fixed number of segments per sound. */
+static const struct segment phrase_pairing_start[] = {
+    {620, 980, 15, 85, 0},
+    REST(4),
+    {970, 1680, 20, 90, 0},
+    REST(8),
+    TONE(1568, 9, 65),
+    {0},
+};
+static const struct segment phrase_connected[] = {
+    TONE(784, 11, 88),
+    TONE(1175, 12, 95),
+    {1470, 1568, 23, 100, 18},
+    REST(7),
+    TONE(2349, 9, 60),
+    {0},
+};
+static const struct segment phrase_disconnected[] = {
+    {1568, 1175, 14, 92, 0},
+    REST(4),
+    {988, 523, 36, 82, 16},
+    {0},
+};
+static const struct segment phrase_obstacle[] = {
+    {1047, 1568, 11, 100, 0},
+    REST(7),
+    {1047, 1568, 11, 100, 0},
+    REST(7),
+    TONE(1047, 14, 100),
+    {0},
+};
+static const struct segment phrase_button_press[] = {
+    {1850, 980, 6, 74, 0},
+    REST(2),
+    TONE(1397, 5, 50),
+    {0},
+};
+static const struct segment phrase_error[] = {
+    TONE(784, 15, 100),
+    REST(5),
+    {740, 390, 40, 94, 44},
+    {0},
+};
+static const struct segment phrase_chirp[] = {
+    {710, 1250, 15, 95, 0},
+    {1250, 880, 9, 80, 0},
+    REST(8),
+    {1030, 2100, 21, 100, 28},
+    {2100, 1850, 10, 75, 15},
+    REST(5),
+    TONE(2489, 7, 60),
+    {0},
+};
+static const struct segment phrase_trill[] = {
+    TONE(659, 7, 95),
+    TONE(988, 7, 88),
+    TONE(1319, 8, 90),
+    REST(5),
+    TONE(1568, 8, 100),
+    TONE(1319, 7, 90),
+    TONE(988, 7, 87),
+    REST(4),
+    {784, 1976, 20, 98, 35},
+    REST(4),
+    TONE(1568, 10, 65),
+    {0},
+};
+static const struct segment phrase_calibration_beep[] = {
+    TONE(1568, 8, 62),
+    {0},
+};
+static const struct segment phrase_calibration_done[] = {
+    TONE(1047, 10, 82),
+    TONE(1319, 10, 84),
+    TONE(1568, 13, 91),
+    REST(4),
+    {1960, 2093, 36, 96, 23},
+    REST(6),
+    TONE(1568, 11, 66),
+    {0},
+};
+static const struct segment phrase_startup[] = {
+    {330, 660, 20, 80, 0},
+    REST(4),
+    TONE(784, 11, 88),
+    TONE(988, 11, 91),
+    TONE(1175, 18, 98),
+    REST(6),
+    {1320, 2093, 18, 100, 0},
+    {2093, 1976, 22, 82, 19},
+    {0},
+};
+static const struct segment *const bank[SOUND_COUNT] = {
+    [SOUND_PAIRING_START] = phrase_pairing_start,
+    [SOUND_CONNECTED] = phrase_connected,
+    [SOUND_DISCONNECTED] = phrase_disconnected,
+    [SOUND_OBSTACLE] = phrase_obstacle,
+    [SOUND_BUTTON_PRESS] = phrase_button_press,
+    [SOUND_ERROR] = phrase_error,
+    [SOUND_CHIRP] = phrase_chirp,
+    [SOUND_TRILL] = phrase_trill,
+    [SOUND_CALIBRATION_BEEP] = phrase_calibration_beep,
+    [SOUND_CALIBRATION_DONE] = phrase_calibration_done,
+    [SOUND_STARTUP] = phrase_startup,
 };
 
 /* Each nibble is a sixteenth: 0 leaves room for the gearbox, 1..D are
@@ -262,10 +319,7 @@ bool sound_frame(unsigned event, unsigned tick, unsigned volume, uint16_t *hz, u
         return dance_tone(event - DANCE_EVENT, tick, volume, hz, duty);
     if (event == 0 || event >= SOUND_COUNT || volume > 100)
         return false;
-    for (size_t i = 0; i < sizeof(bank[0]) / sizeof(bank[0][0]); ++i) {
-        const struct segment *s = &bank[event][i];
-        if (!s->ticks)
-            return false;
+    for (const struct segment *s = bank[event]; s && s->ticks; ++s) {
         if (tick >= s->ticks) {
             tick -= s->ticks;
             continue;

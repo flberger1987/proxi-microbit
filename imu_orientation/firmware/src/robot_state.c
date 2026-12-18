@@ -41,7 +41,17 @@ enum robot_state robot_get_state(void)
 void robot_set_state(enum robot_state state)
 {
     k_mutex_lock(&state_mutex, K_FOREVER);
-    current_state = state;
+    /* Late HID and navigation callbacks cannot leave update mode. */
+    if (current_state != ROBOT_STATE_OTA)
+        current_state = state;
+    k_mutex_unlock(&state_mutex);
+}
+
+void robot_end_update(bool connected)
+{
+    k_mutex_lock(&state_mutex, K_FOREVER);
+    if (current_state == ROBOT_STATE_OTA)
+        current_state = connected ? ROBOT_STATE_CONNECTED : ROBOT_STATE_IDLE;
     k_mutex_unlock(&state_mutex);
 }
 

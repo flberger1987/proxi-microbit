@@ -201,6 +201,10 @@ static void receive(struct bt_conn *conn, const void *buf, uint16_t len, void *c
 {
     ARG_UNUSED(ctx);
     const uint8_t *p = buf;
+    if (len == 5 && !memcmp(buf, "LINK?", 5)) {
+        smp_bt_link_info(conn, 'P');
+        return;
+    }
     if (len == 4 && !memcmp(buf, "IRP?", 4)) {
         static const char id[] = "IRP1:P12:4:2000";
         bt_nus_send(conn, id, sizeof(id)-1);

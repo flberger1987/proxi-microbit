@@ -17,6 +17,18 @@ static void gamepad(void)
     assert(x.left_stick_x == -367 && x.right_stick_y == 1360 && x.dpad == XBOX_DPAD_NONE);
     hid_input_to_motor_cmd(&x, &motor);
     assert(!motor.linear && !motor.angular && !motor.emergency_stop);
+    x = (struct xbox_input){.right_stick_x = -32768, .left_stick_y = -32768};
+    hid_input_to_motor_cmd(&x, &motor);
+    assert(motor.angular == -100 && motor.linear == 100);
+    x.left_stick_x = 32767;
+    hid_input_to_motor_cmd(&x, &motor);
+    assert(motor.angular == 100);
+    x.left_trigger = 1023;
+    hid_input_to_motor_cmd(&x, &motor);
+    assert(motor.angular == -100);
+    x.right_trigger = 1023;
+    hid_input_to_motor_cmd(&x, &motor);
+    assert(motor.angular == 0);
     assert(hid_controller_name((const uint8_t *)"Xbox Wire", 9, true) == CONTROLLER_XBOX);
     assert(!hid_controller_name((const uint8_t *)"Xbox Wire", 9, false));
     assert(!hid_controller_name((const uint8_t *)"Xbox Fake", 9, true));

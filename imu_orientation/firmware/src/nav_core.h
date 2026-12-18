@@ -56,12 +56,15 @@ struct nav_sector {
     uint16_t mm;
     bool unstable;
 };
+/* A bumper release permanently removes permission to walk after the turn. */
+enum bumper_mode { BUMPER_NONE, BUMPER_HELD, BUMPER_TURN_ONLY };
 struct nav_core {
+    enum bumper_mode bumper;
     enum autonav_state state;
     enum nav_reason reason;
     struct nav_sector map[NAV_SECTORS];
-    uint32_t entered, scan_start, turn_start, last_progress, last_ir, last_imu;
-    uint32_t motion_start, retired_ms, caution_time, failure_time[2];
+    uint32_t entered, scan_start, turn_start, last_progress, last_boost, last_ir, last_imu;
+    uint32_t motion_start, retired_ms, caution_time, failure_time[2], pause_start;
     float origin, preferred, target, previous, previous_mag;
     float turn_goal, accumulated, measured, best_progress;
     float avoid[2], sample_heading;
@@ -70,6 +73,8 @@ struct nav_core {
     float yaw_target;
     uint8_t samples, cursor, chosen, gap_start, gap_size, retries, failures, avoid_count;
     int8_t sign;
+    uint8_t pending_pairs;
+    enum nav_reason pause_reason;
     bool survey, expanded, historical, scanning, caution;
 };
 
@@ -96,6 +101,7 @@ void nav_start(struct nav_core *n, const struct nav_input *in, bool survey);
 void nav_stop(struct nav_core *n, enum nav_reason reason);
 void nav_block(struct nav_core *n, enum nav_reason reason);
 void nav_update(struct nav_core *n, const struct nav_input *in, float rate_limit);
+void nav_bumper_start(struct nav_core *n, const struct nav_input *in, bool left);
 bool nav_relative(struct nav_core *n, const struct nav_input *in, int degrees);
 bool nav_pick_gap(struct nav_core *n, uint32_t now);
 void nav_radar(const struct nav_core *n, const struct nav_input *in, struct radar_map *map,

@@ -102,7 +102,7 @@ static void emit(uint16_t h, int uuid, void *data)
 
 int main(void)
 {
-    const struct ble_central_callbacks cbs = {ready, lost, input};
+    const struct ble_central_callbacks cbs = {.connected=ready, .disconnected=lost, .input_received=input};
     const char digits[] = "001177";
     assert(KB_ROUND_MS == 13600);
     for (unsigned round = 0; round < 3; round++) {

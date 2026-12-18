@@ -36,23 +36,23 @@ class VarianceDisplayWidget(QWidget):
 
         # Title
         title = Label("Heading σ (10s)")
-        title.setFont(QFont("Monospace", 8))
+        title.setFont(QFont("Menlo", 12))
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setStyleSheet("color: #888888;")
+        title.setStyleSheet("color: #9fb1bf;")
         layout.addWidget(title)
 
         # Value display
         self.value_label = Label("--")
-        self.value_label.setFont(QFont("Monospace", 24, QFont.Weight.Bold))
+        self.value_label.setFont(QFont("Menlo", 26, QFont.Weight.Bold))
         self.value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.value_label.setStyleSheet("color: #888888;")
+        self.value_label.setStyleSheet("color: #9fb1bf;")
         layout.addWidget(self.value_label)
 
         # Sample count
         self.count_label = Label("0 samples")
-        self.count_label.setFont(QFont("Monospace", 8))
+        self.count_label.setFont(QFont("Menlo", 12))
         self.count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.count_label.setStyleSheet("color: #555555;")
+        self.count_label.setStyleSheet("color: #9fb1bf;")
         layout.addWidget(self.count_label)
 
     def add_sample(self, heading, target_heading, timestamp_ms=None):
@@ -85,7 +85,7 @@ class VarianceDisplayWidget(QWidget):
 
         # Color based on quality
         if self.current_std < 2.0:
-            color = "#00cc66"  # Green - excellent
+            color = "#5ce2bc"  # Green - excellent
         elif self.current_std < 5.0:
             color = "#ffaa00"  # Yellow - good
         elif self.current_std < 10.0:
@@ -102,5 +102,5 @@ class VarianceDisplayWidget(QWidget):
         self.current_std = 0.0
         self.sample_count = 0
         self.value_label.setText("--")
-        self.value_label.setStyleSheet("color: #888888;")
+        self.value_label.setStyleSheet("color: #9fb1bf;")
         self.count_label.setText("0 samples")

@@ -10,7 +10,8 @@ from pathlib import Path
 import dance_sync as sync
 import proxi_sounds as audio
 from display_text import Message, Reading
-from PyQt6.QtCore import QProcess, QRectF, Qt, QTimer
+from .preview_audio import PreviewAudio
+from PyQt6.QtCore import QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QPainter
 from PyQt6.QtWidgets import QHBoxLayout, QSpinBox, QVBoxLayout, QWidget
 
@@ -298,7 +299,7 @@ class DanceWidget(QWidget):
         self.position = 0
         self.last_packet = 0
         self.saved = None
-        self.player = QProcess(self)
+        self.player = PreviewAudio(self)
         self.player.errorOccurred.connect(self.silent)
         self.player.started.connect(self.started)
         self.timer = QTimer(self)
@@ -306,10 +307,9 @@ class DanceWidget(QWidget):
         self.timer.setInterval(25)
         self.timer.timeout.connect(self.tick)
         root = QVBoxLayout(self)
-        root.setContentsMargins(23, 16, 23, 14)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
         top = QHBoxLayout()
-        top.addWidget(label("Tanzmodus", "#eff8ff", 23, True))
         self.info = label("", "#94cce9", 14, True)
         top.addWidget(self.info, 1)
         root.addLayout(top)
@@ -383,19 +383,16 @@ class DanceWidget(QWidget):
             self.motor_mix,
             "Nur für die lokale Vorschau. Aufnahmen vom aufgebockten Proxi.",
         )
-        self.simulate = button("Virtuell starten", self.virtual_start)
+        self.simulate = button("Virtuell starten", self.virtual_start, True)
         self.stop = button("Tanz stoppen", self.halt)
         self.stop.setStyleSheet(
             self.stop.styleSheet()
             + "QPushButton:enabled{background:#833a3b;color:white;}"
         )
-        for b in (
-            self.preview,
-            self.motor_mix,
-            self.simulate,
-            self.start_robot,
-            self.stop,
-        ):
+        controls.addWidget(self.preview)
+        controls.addWidget(self.motor_mix)
+        controls.addStretch()
+        for b in (self.simulate, self.start_robot, self.stop):
             controls.addWidget(b)
         root.addLayout(controls)
         root.addWidget(
@@ -919,11 +916,11 @@ class DanceWidget(QWidget):
         self.origin = time.monotonic()
         self.controls()
         self.info.setText("Vorschau am Mac")
-        self.player.start("/usr/bin/afplay", [str(path)])
+        self.player.start(path)
 
     def silent(self, *args):
         if self.previewing:
-            self.info.setText("Vorschau ohne Ton · afplay nicht verfügbar")
+            self.info.setText("Vorschau ohne Ton · Audioausgabe prüfen")
 
     def started(self):
         if self.previewing:
@@ -932,8 +929,8 @@ class DanceWidget(QWidget):
     def end_preview(self):
         if self.previewing:
             self.music.stop()
-        if self.player.state() != QProcess.ProcessState.NotRunning:
-            self.player.terminate()
+        if self.player.active():
+            self.player.release()
         self.previewing = False
         self.controls()
 
@@ -954,8 +951,6 @@ class DanceWidget(QWidget):
         self.finish("Dashboard geschlossen")
         self.timer.stop()
         self.end_preview()
-        if self.player.state() != QProcess.ProcessState.NotRunning:
-            self.player.waitForFinished(500)
         if self.work:
             self.work.cleanup()
             self.work = None

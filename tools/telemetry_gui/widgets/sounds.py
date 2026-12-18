@@ -8,10 +8,12 @@ import numpy as np
 import pyqtgraph as pg
 from display_text import Message
 from proxi_sounds import EVENTS, notes, write
-from PyQt6.QtCore import QProcess, Qt, QTimer
-from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QSlider, QVBoxLayout, QWidget
+from .preview_audio import PreviewAudio
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QSlider, QSizePolicy, QVBoxLayout, QWidget
 
 from ..i18n import Plot
+from ..theme import Card
 from .magnetometer import AMBER, GREEN, button, label
 
 
@@ -22,27 +24,29 @@ class SoundsWidget(QWidget):
         self.online = False
         self.event = 7
         self.supported = False
-        self.player = QProcess(self)
+        self.player = PreviewAudio(self)
         self.player.errorOccurred.connect(
             lambda *_: self.info.setText(
-                "Lokale Wiedergabe mit afplay nicht verfügbar."
+                "Keine lokale Audiowiedergabe möglich."
             )
         )
         self.work = None
         self.player.finished.connect(self.finished)
         self.rx.text_received.connect(self.response)
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 18, 22, 18)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(14)
-        root.addWidget(label("Proxi · Klangwerkstatt", "#eaf3fa", 22, True))
         self.info = label(
             "Lokale Vorschau ohne Funk. Der Lautsprecher am Roboter klingt anders."
         )
         root.addWidget(self.info)
         content = QHBoxLayout()
         root.addLayout(content, 1)
+        library = Card("Klänge", "sound")
         grid = QGridLayout()
-        content.addLayout(grid, 2)
+        grid.setSpacing(9)
+        library.body.addLayout(grid,1)
+        content.addWidget(library, 2)
         self.buttons = {}
         for i, (event, (name, control)) in enumerate(EVENTS.items()):
             b = button(
@@ -50,17 +54,19 @@ class SoundsWidget(QWidget):
                 lambda _, v=event: self.select(v),
             )
             b.setCheckable(True)
-            b.setMinimumHeight(57)
+            b.setMinimumHeight(52)
+            b.setSizePolicy(b.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Expanding)
             grid.addWidget(b, i // 2, i % 2)
             self.buttons[event] = b
         stop = button("Stopp", self.stop)
+        stop.setStyleSheet("QPushButton{background:#462832;color:#ffb5b8;border-color:#723f4b;}")
         grid.addWidget(stop, 5, 1)
-        right = QVBoxLayout()
-        content.addSpacing(15)
-        content.addLayout(right, 3)
-        self.title = label("", GREEN, 18, True)
-        right.addWidget(self.title)
-        self.graph = Plot(background="#101820")
+        editor = Card("", "wave")
+        self.title = editor.title
+        content.setSpacing(14)
+        content.addWidget(editor, 3)
+        right = editor.body
+        self.graph = Plot(background="#121e29")
         self.graph.setLabel("left", "Tonhöhe", units="Hz")
         self.graph.setLabel("bottom", "Zeit", units="ms")
         self.graph.showGrid(x=True, y=True, alpha=0.16)
@@ -241,17 +247,16 @@ class SoundsWidget(QWidget):
 
     def stop(self):
         self.after_volume = None
-        if self.player.state() != QProcess.ProcessState.NotRunning:
-            self.player.terminate()
+        if self.player.active():
+            self.player.release()
         if self.supported:
             self.send("SFX:0")
 
     def cleanup(self):
         self.after_volume = None
         self.reply.stop()
-        if self.player.state() != QProcess.ProcessState.NotRunning:
-            self.player.terminate()
-            self.player.waitForFinished(500)
+        if self.player.active():
+            self.player.release()
         if self.work is not None:
             self.work.cleanup()
             self.work = None
@@ -260,7 +265,7 @@ class SoundsWidget(QWidget):
         self.local.setEnabled(True)
 
     def preview(self):
-        if self.player.state() != QProcess.ProcessState.NotRunning:
+        if self.player.active():
             return
         try:
             if self.work is None:
@@ -268,7 +273,7 @@ class SoundsWidget(QWidget):
             path = Path(self.work.name) / "preview.wav"
             write(path, (self.event,), self.slider.value())
             self.local.setEnabled(False)
-            self.player.start("/usr/bin/afplay", [str(path)])
+            self.player.start(path)
             QTimer.singleShot(1000, self.finished)
         except Exception as exc:
             self.info.setText(Message("Vorschau nicht verfügbar · {}", exc))

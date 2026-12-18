@@ -3,6 +3,9 @@
 import json
 import os
 import select
+import native
+import queue
+import threading
 import struct
 import subprocess
 import tempfile
@@ -31,6 +34,8 @@ FAULTS = (
 
 
 def build(directory, sanitize=False):
+    if native.FROZEN or native.WINDOWS:
+        return native.NATIVE / native.filename("virtual-proxi")
     binary = Path(directory).resolve() / "virtual-proxi"
     subprocess.run(
         [
@@ -46,13 +51,23 @@ def build(directory, sanitize=False):
 
 
 class Robot:
-    def __init__(self, binary, flash=None):
+    def __init__(self, binary, flash=None, *, early_boot=False):
+        args = [str(binary)]
+        if early_boot:
+            args.append("--early-boot")
+        if flash:
+            args.append(str(flash))
         self.proc = subprocess.Popen(
-            [str(binary)] + ([str(flash)] if flash else []),
+            args,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             bufsize=0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        # WinSock select cannot wait on an anonymous Windows pipe.
+        if native.WINDOWS:
+            self.pipe = queue.Queue()
+            threading.Thread(target=self._pump, daemon=True).start()
         self.buffer = bytearray()
         self.map = {"posts": [], "wall": 0}
         self.notify = None
@@ -63,15 +78,28 @@ class Robot:
             self.close()
             raise
 
+    def _pump(self):
+        try:
+            while chunk := self.proc.stdout.read(65536):
+                self.pipe.put(chunk)
+        finally:
+            self.pipe.put(b"")
+
     def _read(self):
         frames = []
         until = time.monotonic() + 10
         while True:
             while b"\n" not in self.buffer:
                 left = until - time.monotonic()
-                if left <= 0 or not select.select([self.proc.stdout], [], [], left)[0]:
-                    raise TimeoutError("Virtueller Proxi antwortet nicht")
-                chunk = os.read(self.proc.stdout.fileno(), 65536)
+                if native.WINDOWS:
+                    try:
+                        chunk = self.pipe.get(timeout=max(0, left))
+                    except queue.Empty as exc:
+                        raise TimeoutError("Virtueller Proxi antwortet nicht") from exc
+                else:
+                    if left <= 0 or not select.select([self.proc.stdout], [], [], left)[0]:
+                        raise TimeoutError("Virtueller Proxi antwortet nicht")
+                    chunk = os.read(self.proc.stdout.fileno(), 65536)
                 if not chunk:
                     raise RuntimeError("Virtueller Proxi unerwartet beendet")
                 self.buffer.extend(chunk)
@@ -107,16 +135,16 @@ class Robot:
             payload = payload.encode()
         return self.command("nus " + payload.hex())
 
-    def hid(self, dpad=0, buttons=0, walk=0, turn=0, share=False, lateral=0):
+    def hid(self, dpad=0, buttons=0, walk=0, turn=0, share=False, lateral=0, right_x=0, right_y=0):
         """Generate a 16-byte Xbox BLE report, buttons in wire bit order."""
-        if abs(walk) > 100 or abs(turn) > 100 or abs(lateral) > 100:
+        if any(abs(v) > 100 for v in (walk, turn, lateral, right_x, right_y)):
             raise ValueError("Axis out of range")
         data = struct.pack(
             "<6HBHB",
             32768 + round(lateral * 327.67),
             32768 - round(walk * 327.67),
-            32768,
-            32768,
+            32768 + round(right_x * 327.67),
+            32768 - round(right_y * 327.67),
             max(0, round(-turn * 10.23)),
             max(0, round(turn * 10.23)),
             dpad,

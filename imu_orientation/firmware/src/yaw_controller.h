@@ -3,7 +3,7 @@
  * Yaw Rate Controller
  *
  * Closed-loop yaw rate control using magnetometer feedback.
- * Maps Xbox trigger input to target yaw rate and controls
+ * Maps Xbox stick and trigger input to target yaw rate and controls
  * the turn motor to achieve the desired rate.
  */
 
@@ -58,6 +58,9 @@ void yaw_controller_set_triggers(uint16_t left_trigger, uint16_t right_trigger);
  * @param target_rate Target yaw rate in degrees/second (clamped to ±YAW_RATE_MAX)
  */
 void yaw_controller_set_target(float target_rate);
+
+/** Use feedforward and PI for the variable LB/RB setpoint. */
+void yaw_controller_set_quarter_turn(float target_rate);
 
 /**
  * Get current target yaw rate

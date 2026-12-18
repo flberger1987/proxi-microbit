@@ -170,6 +170,9 @@ enum robot_state robot_get_state(void);
  * Set robot state (thread-safe)
  */
 void robot_set_state(enum robot_state state);
+/* Updating disarms both controllers without dropping either bond. */
+bool robot_begin_update(void);
+void robot_end_update(bool connected);
 
 /**
  * Check if Xbox controller is connected

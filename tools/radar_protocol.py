@@ -4,12 +4,13 @@ import csv
 from datetime import datetime
 import json
 from pathlib import Path
+import native
 import struct
 
 MAP = struct.Struct("<BBIHHH6B18B")
 DETAIL = struct.Struct("<BBIHHhh4B18B")
 SIZES = {0xB3: MAP.size, 0xB4: DETAIL.size}
-ROOT = Path(__file__).resolve().parents[1] / "messungen" / "radar"
+ROOT = native.DATA / "messungen" / "radar"
 NAV_STATES = dict(
     enumerate(
         (
@@ -45,7 +46,7 @@ REASONS = (
     "Beide Seiten abtasten",
     "Suchbereich auf 360° erweitert",
     "Zur Mitte des Korridors drehen",
-    "Kurs per Steuerkreuz gewählt",
+    "Kurs am Controller gewählt",
     "Fahrtrichtung bestätigt",
     "Kursregelung aktiv",
     "Kurzer Halt zur Sichtprüfung",

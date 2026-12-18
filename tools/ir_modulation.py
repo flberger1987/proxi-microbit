@@ -12,12 +12,13 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+import native
 
 import numpy as np
 from display_text import Message, render
 from ir_compare import FULL_SCALE, RX, TX
 
-ROOT = Path(__file__).resolve().parents[1] / "messungen" / "ir"
+ROOT = native.DATA / "messungen" / "ir"
 HELLO = b"IRP1:P12:4:2000"
 HEADER = struct.Struct("<BBHBBHH")
 HALVES = (2000, 1064, 794, 500, 333, 250, 200, 150, 125, 100)
@@ -340,19 +341,19 @@ def plot(folder, lights, waves, rows, choice, demo, language="de"):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
     from matplotlib.ticker import FixedLocator, FuncFormatter, NullFormatter
-    fig = Figure(figsize=(11, 7.3))
+    fig = Figure(figsize=(11, 7.3), facecolor="#0b1118")
     FigureCanvasAgg(fig)
     grid = fig.subplots(2, 2, sharex="row", sharey="row")
     fig.subplots_adjust(left=.085, right=.97, top=.79, bottom=.16, hspace=.36, wspace=.10)
-    fig.text(.085, .925, caption("Sprungantwort und Modulationsfrequenz"), fontsize=20, weight="bold", color="#163246")
+    fig.text(.085, .925, caption("Sprungantwort und Modulationsfrequenz"), fontsize=20, weight="bold", color="#edf4fa")
     label = "SIMULATION  /  keine Messdaten" if demo else "Proxi  /  P12  /  25 cm"
     result = Message("Kandidat {} Hz", format(hz(choice[0]), ".1f")) if choice else "Keine gemeinsame Empfehlung"
-    fig.text(.085, .873, f"{caption(label)}     ·     {caption(result)}", fontsize=12, color="#475769")
+    fig.text(.085, .873, f"{caption(label)}     ·     {caption(result)}", fontsize=12, color="#a6bbce")
     for j, side in enumerate(SIDES):
         top, bottom = grid[:, j]
-        top.set_title(caption(("Links", "Rechts")[j]), loc="left", fontweight="bold")
-        top.axvspan(0, 2, color="#e2ecec")
-        for light, color, name in zip(lights, ("#00796c", "#b95617"), ("Gedämpft", "Hell")):
+        top.set_title(caption(("Links", "Rechts")[j]), loc="left", fontweight="bold", color="#edf4fa")
+        top.axvspan(0, 2, color="#1d3c42")
+        for light, color, name in zip(lights, ("#5ce2bc", "#ffbf73"), ("Gedämpft", "Hell")):
             wave = waves[light, side]
             if wave:
                 t, net = wave
@@ -367,7 +368,7 @@ def plot(folder, lights, waves, rows, choice, demo, language="de"):
                                 color=color, ms=6)
         top.set_xlim(-.6, 4)
         top.set_xlabel(caption("Zeit ab Einschalten (ms)"))
-        top.text(1, .07, caption("P12 an"), transform=top.get_xaxis_transform(), ha="center", color="#385560")
+        top.text(1, .07, caption("P12 an"), transform=top.get_xaxis_transform(), ha="center", color="#abc6d5")
         bottom.set_xscale("log")
         bottom.xaxis.set_minor_formatter(NullFormatter())
         bottom.xaxis.set_major_locator(FixedLocator([250, 500, 1000, 2000, 3000, 5000]))
@@ -375,15 +376,20 @@ def plot(folder, lights, waves, rows, choice, demo, language="de"):
         bottom.set_xlabel(caption("Frequenz (Hz)"))
         bottom.axhline(12, color="#8f9ea9", lw=1, ls=":")
         if choice:
-            bottom.axvline(hz(choice[0]), color="#2a3d50", alpha=.8, lw=1.2, ls="--")
+            bottom.axvline(hz(choice[0]), color="#84c9ff", alpha=.8, lw=1.2, ls="--")
         for ax in (top, bottom):
-            ax.grid(axis="y", alpha=.18)
+            ax.set_facecolor("#121e29")
+            ax.tick_params(colors="#b4c8d8")
+            ax.xaxis.label.set_color("#cfe1ed")
+            ax.yaxis.label.set_color("#cfe1ed")
+            ax.spines[["left", "bottom"]].set_color("#385263")
+            ax.grid(axis="y", color="#86a4be", alpha=.18)
             ax.spines[["top", "right"]].set_visible(False)
     grid[0, 0].set_ylabel(caption("Netto-Reflexion (mV)"))
     grid[1, 0].set_ylabel(caption("Signal-Rausch-Abstand (dB)"))
-    grid[1, 1].legend(loc="lower right", frameon=False, ncol=2, fontsize=9)
+    grid[1, 1].legend(loc="lower right", frameon=False, labelcolor="#d6e5f2", ncol=2, fontsize=9)
     fig.text(.085, .052, caption("Kreis = zulässig    /    Kreuz = ausgeschlossen    /    Punktlinie = 12 dB    /    Strichlinie = gemeinsame Auswahl"),
-             fontsize=10, color="#475769")
+             fontsize=10, color="#a6bbce")
     fig.savefig(folder / ("p12.en.png" if language == "en" else "p12.png"), dpi=150)
     fig.clear()
 

@@ -16,6 +16,17 @@
 #include "audio.h"
 extern void vp_kb(int);
 extern k_tid_t motor_get_thread_id(void), ir_sensors_get_thread_id(void);
+/* Defer the OTA worker to exercise multiple BLE writes during a flash stall. */
+static bool defer_ota;
+static struct k_work *deferred_work;
+void vp_submit_work(struct k_work *w)
+{
+    if (defer_ota)
+        deferred_work = w;
+    else
+        w->fn(w);
+}
+
 static int decode(const char *s, uint8_t *dst)
 {
     size_t n = strlen(s);
@@ -37,18 +48,22 @@ static void state(void)
     int8_t a, b;
     motor_get_duty(&a, &b);
     printf("{\"leds\":%u,\"ms\":%u,\"x\":%.3f,\"y\":%.3f,\"angle\":%.3f,\"heading\":%.3f,"
-           "\"walk\":%d,\"turn\":%d,\"enabled\":%d,\"nav\":%d,\"connected\":%d,"
+           "\"walk\":%d,\"turn\":%d,\"enabled\":%d,\"nav\":%d,\"stop_icon\":\"%c\",\"connected\":%d,"
            "\"ir\":[%u,%u],\"fast\":[%u,%u],\"valid\":[%d,%d],\"gain\":[%d,%d],"
            "\"collisions\":%d,\"speaker\":%d,\"queue\":%zu,\"pwm\":[%d,%d],"
            "\"slot\":%u,\"slots\":[%d,%d],\"versions\":[%u,%u],\"ota\":%u,\"progress\":%u,"
+           "\"flash_ops\":[%u,%u,%u,%u],"
            "\"reboot\":%d,\"robot\":%d,\"calibrating\":%d}\n",
            mb_display_get()->leds, k_uptime_get_32(), sim.x, sim.y, sim.heading, in.heading, sim.walk, sim.turn,
-           motor_is_active(), autonav_get_state(), ble_central_is_connected(), in.left, in.right,
+           motor_is_active(), autonav_get_state(),
+           autonav_get_state() == AUTONAV_BLOCKED ? autonav_stop_symbol() : '-',
+           ble_central_is_connected(), in.left, in.right,
            in.fast_left, in.fast_right, in.ir_ok, in.imu_ok, sim.range[0], sim.range[1],
            sim.contacts, sim.speaker, motor_cmd_q.count, a, b, boot_control_get_active_slot(),
            boot_control_is_slot_valid(0), boot_control_is_slot_valid(1),
            boot_control_get_firmware_version(0), boot_control_get_firmware_version(1),
-           ota_get_state(), ota_get_progress(), vp_reboot, robot_get_state(),
+           ota_get_state(), ota_get_progress(), sim.page_erases, sim.page_writes,
+           sim.journal_erases, sim.journal_writes, vp_reboot, robot_get_state(),
            sensors_is_calibrating());
     fflush(stdout);
 }
@@ -61,13 +76,19 @@ static int bench_profile(void *arg, void *out, size_t n)
     memcpy(out, &c, n);
     return (int)n;
 }
+static struct k_thread main_task = {.name = "main"};
+
 static void command(char *s)
 {
     int a, b;
     uint8_t bytes[256];
     if (sscanf(s, "step %d", &a) == 1)
         vp_advance(a);
-    else if (sscanf(s, "drive_tau %d", &a) == 1) {
+    else if (sscanf(s, "turn_threshold %d", &a) == 1) {
+        /* Synthetic load. The turn motor produces no torque below this duty. */
+        assert(a >= 0 && a <= 100);
+        sim.turn_threshold = a;
+    } else if (sscanf(s, "drive_tau %d", &a) == 1) {
         assert(a >= 20 && a <= 1000);
         sim.drive_tau = a * .001;
     } else if (sscanf(s, "response %d %d", &a, &b) == 2) {
@@ -100,11 +121,24 @@ static void command(char *s)
         int n = decode(s + 4, bytes);
         if (sim.online && n > 0)
             vp_nus->received(NULL, bytes, n, NULL);
+    } else if (sscanf(s, "pause_ota %d", &a) == 1) {
+        defer_ota = a;
+        if (!defer_ota && deferred_work) {
+            struct k_work *w = deferred_work;
+            deferred_work = NULL;
+            w->fn(w);
+        }
+    } else if (!strcmp(s, "motor_missing")) {
+        assert(!motor_is_active() && !sim.walk && !sim.turn);
+        vp_motor_missing = true;
+        assert(motor_driver_init() == -ENODEV);
     } else if (!strcmp(s, "full")) {
         for (int i = 0; i < 4; i++)
             motor_set_velocity(85, 0);
     } else if (sscanf(s, "suspend %d", &a) == 1)
         motor_get_thread_id()->suspended = a;
+    else if (sscanf(s, "pause_main %d", &a) == 1)
+        main_task.suspended = a;
     else if (sscanf(s, "pause_sensor %d", &a) == 1)
         sensors_get_thread_id()->suspended = a;
     else if (sscanf(s, "pause_ir %d", &a) == 1)
@@ -173,6 +207,11 @@ static void command(char *s)
 }
 int main(int argc, char **argv)
 {
+    bool early = argc > 1 && !strcmp(argv[1], "--early-boot");
+    if (early) {
+        ++argv;
+        --argc;
+    }
     memset(memory, 255, sizeof memory);
     if (argc == 2) {
         FILE *in = fopen(argv[1], "rb");
@@ -181,9 +220,8 @@ int main(int argc, char **argv)
             fclose(in);
         }
     }
-    struct k_thread main_task = {.name = "main"};
     vp_start(&main_task, 8192, vp_run_main, 10);
-    vp_advance(10000);
+    vp_advance(early ? 100 : 10000);
     assert(vp_nus);
     vp_link(true);
     state();

@@ -3,16 +3,16 @@
 import math
 from collections import deque
 
-from display_text import Message
+from display_text import Message, Reading
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PyQt6.QtWidgets import QHBoxLayout, QWidget
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 from virtual_proxi import FAULTS, SCENES, Robot
 
 from ..i18n import Button, Combo, Label, refresh, tooltip, tr
 
 
-class VirtualPanel(QWidget):
+class VirtualPanel(QFrame):
     def __init__(self, window, executable):
         super().__init__(window)
         self.window = window
@@ -28,21 +28,29 @@ class VirtualPanel(QWidget):
         self.elapsed = 0
         self.setObjectName("sim")
         self.setStyleSheet("""
-        QWidget#sim{background:#102e36;border:1px solid #285761;border-radius:7px;}
+        QFrame#sim{background:#11232c;border:1px solid #234450;border-radius:10px;}
         QLabel{background:transparent;color:#9be8dc;font-size:12px;}
-        QComboBox,QPushButton{background:#214652;color:white;border:0;border-radius:4px;padding:7px;}
+        QComboBox,QPushButton{background:#1c3542;color:#deeff6;font-size:12px;border:0;border-radius:6px;padding:5px 8px;} QPushButton:disabled{background:#172a34;color:#748e9e;}
         QPushButton:hover{background:#306777;} QPushButton:checked{background:#86531e;}
-        QPushButton#go{background:#3ae3b6;color:#10252c;font-weight:bold;}
-        QPushButton#halt{background:#c0394a;font-weight:bold;}
+        QPushButton#go{background:#5ce2bc;color:#10252c;font-weight:bold;}
+        QPushButton#halt{background:#713442;color:#ffe1e7;font-weight:bold;}
         """)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(8, 6, 8, 6)
-        row.setSpacing(6)
+        wrap = QVBoxLayout(self)
+        wrap.setContentsMargins(11, 8, 11, 8)
+        wrap.setSpacing(8)
+        row = QHBoxLayout()
+        wrap.addLayout(row)
+        row.setSpacing(8)
+        row.addWidget(Label("Szene"))
 
         def select(options, index=0):
             widget = Combo()
             widget.addItems(options)
             widget.setCurrentIndex(index)
+            widget.setSizeAdjustPolicy(
+                Combo.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            widget.setMinimumContentsLength(2)
             row.addWidget(widget)
             return widget
 
@@ -54,29 +62,45 @@ class VirtualPanel(QWidget):
             return b
 
         self.scene = select(SCENES, 2)
-        self.scene.setMinimumWidth(144)
+        self.scene.setMinimumWidth(148)
         tooltip(self.scene, "Die Auswahl setzt nur den virtuellen Roboter zurück.")
-        self.fault = select((*FAULTS, "Controller getrennt", "Telemetrie getrennt"))
-        self.fault.setMinimumWidth(192)
+        row.addSpacing(6)
         self.go = button("Erkunden", lambda: self.start(False), "go")
         self.scan = button("Rundscan", lambda: self.start(True))
         self.stop = button("Stopp", self.halt, "halt")
+        row.addStretch()
         self.pause = button("Pause", self.paused)
         self.pause.setCheckable(True)
+        self.speed = select(["1×", "2×", "4×", "8×"], 2)
+        self.speed.setMinimumWidth(50)
+        self.clock = Label("0,0 s")
+        self.clock.setMinimumWidth(44)
+        row.addWidget(self.clock)
+        self.options = button("Testoptionen", self.toggle_options)
+        self.options.setCheckable(True)
+        self.extras = QWidget()
+        wrap.addWidget(self.extras)
+        row = QHBoxLayout(self.extras)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(Label("Störung"))
+        self.fault = select((*FAULTS, "Controller getrennt", "Telemetrie getrennt"))
+        self.fault.setMinimumWidth(224)
+        row.addStretch()
         self.single = button("+ 50 ms", lambda: self.advance(50))
         self.single.setEnabled(False)
-        self.speed = select(["1×", "2×", "4×", "8×"], 2)
-        self.reset_button = button("Neu", self.reset)
-        row.addStretch()
-        self.clock = Label("0,0 s")
-        row.addWidget(self.clock)
+        self.reset_button = button("Simulation zurücksetzen", self.reset)
+        self.extras.hide()
         self.fault.currentIndexChanged.connect(self.inject)
         self.scene.currentIndexChanged.connect(self.reset)
-        window.centralWidget().layout().insertWidget(1, self)
+        window.workspace.insertWidget(1, self)
+        window.rail.add_virtual(self.field)
         window.tab_widget.setCurrentWidget(window.radar)
         window.logger.virtual = True
         self.reset()
         refresh(self)
+
+    def toggle_options(self, checked):
+        self.extras.setVisible(checked)
 
     def reset(self):
         self.close_robot()
@@ -108,6 +132,7 @@ class VirtualPanel(QWidget):
             self.bot = None
 
     def inject(self, index):
+        self.options.setText("Störung aktiv" if index else "Testoptionen")
         if not self.bot:
             return
         self.bot.command(f"fault {index if index < len(FAULTS) else 0}")
@@ -165,7 +190,7 @@ class VirtualPanel(QWidget):
         self.go.setEnabled(can_start)
         self.scan.setEnabled(can_start)
         self.field.track(s)
-        self.clock.setText(f"{self.elapsed / 1000:.1f} s")
+        self.clock.setText(Reading(f"{self.elapsed / 1000:.1f} s"))
         self.window.statusbar.showMessage(
             Message(
                 "Modell · Position {} / {} cm    ·    Winkel {}°    ·    PWM Gehen {} %   Drehen {} %    ·    Kontakte {}",

@@ -121,7 +121,8 @@ struct k_work_sync {
 #define k_work_queue_init(q) ((void)(q))
 #define k_work_queue_start(q, s, n, p, o) ((q)->thread.stack_info.size = n)
 #define k_work_init(w, f) ((w)->fn = f)
-#define k_work_submit_to_queue(q, w) ((w)->fn(w))
+void vp_submit_work(struct k_work *w);
+#define k_work_submit_to_queue(q, w) vp_submit_work(w)
 #define k_work_init_delayable(w, f) ((w)->fn = f)
 #define k_work_reschedule(w, t) ((w)->pending = true)
 #define k_work_schedule(w, t) ((w)->fn(NULL))
@@ -147,19 +148,20 @@ ssize_t settings_load_one(const char*,void*,size_t);
 struct device {
     const char *name;
 };
-extern struct device vp_device;
+extern struct device vp_device, vp_motor_device;
+extern bool vp_motor_missing;
 #define DEVICE_DT_GET_ONE(x) (&vp_device)
 #define DEVICE_DT_GET(x) (&vp_device)
 #define DT_PROP_OR(n, k, d) d
 #define DT_NODE_EXISTS(n) 1
 #define DT_ALIAS(n) VP_##n
-#define device_is_ready(d) ((d) != NULL)
+#define device_is_ready(d) ((d) != NULL && ((d) != &vp_motor_device || !vp_motor_missing))
 enum { VP_walk_fwd, VP_walk_bwd, VP_turn_left, VP_turn_right, VP_pwm_led0 };
 struct pwm_dt_spec {
     struct device *dev;
     int port;
 };
-#define PWM_DT_SPEC_GET(x) {&vp_device, x}
+#define PWM_DT_SPEC_GET(x) {(x) == VP_pwm_led0 ? &vp_device : &vp_motor_device, x}
 int pwm_set_dt(const struct pwm_dt_spec *, uint32_t, uint32_t);
 #define pwm_set_pulse_dt(s, x) pwm_set_dt(s, 0, x)
 #define GPIO_OUTPUT_LOW 0
@@ -244,16 +246,20 @@ uint32_t crc32_ieee_update(uint32_t, const uint8_t *, size_t);
 #define crc32_ieee(p, n) crc32_ieee_update(0, p, n)
 extern bool vp_reboot;
 #define sys_reboot(x) (vp_reboot = true)
-#define CONFIG_BT_DEVICE_NAME "Virtual Proxi"
+#define CONFIG_BT_DEVICE_NAME "Ozzy"
 #define __aligned(x) __attribute__((aligned(x)))
 #define CONFIG_BT_MAX_PAIRED 4
 #include "radio_types.h"
 #define bt_conn_unref(c) ((void)(c))
+#define BT_UUID_NUS_SRV_VAL 0
+#define bt_gatt_get_mtu(c) 247
 struct bt_conn_info {
     int role;
+    struct { uint32_t interval_us; uint16_t latency, timeout; } le;
 };
 enum { BT_CONN_ROLE_PERIPHERAL };
-#define bt_conn_get_info(c, i) ((i)->role = BT_CONN_ROLE_PERIPHERAL, 0)
+#define bt_conn_le_param_update(c, p) ((void)(c), 0)
+#define bt_conn_get_info(c, i) (*(i) = (struct bt_conn_info){BT_CONN_ROLE_PERIPHERAL, {30000, 0, 400}}, 0)
 #define bt_conn_ref(c) (c)
 #define BT_DATA_BYTES(...) {0}
 #define BT_DATA(...) {0}

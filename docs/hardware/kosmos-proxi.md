@@ -39,7 +39,7 @@ The factory table normalizes levels to 4× gain and clips at 4,095 counts. The i
 
 ### Choose a live mode
 
-Start normally. In **Live** or **IR · P12 → Live signal**, choose a mode with the robot stationary and other measurements stopped. Wait for device confirmation. Both views show the reflection in mV and the filtered distance from the active curves in cm. A star marks the limit of the current curve. A dash means no usable distance. Changing modes clears old live samples and selects the corresponding profile.
+Start normally. In **Overview → IR modes** or **Infrared → Live signal**, choose a mode with the robot stationary and other measurements stopped. Wait for device confirmation. Both views show the reflection in mV and the filtered distance from the active curves in cm. A star marks the limit of the current curve. A dash means no usable distance. Changing modes clears old live samples and selects the corresponding profile.
 
 | Mode | Emitter sequence |
 |---|---|
@@ -111,7 +111,7 @@ The static fit removes the three outermost readings at each end of each axis, th
 
 ## Motor field compensation
 
-Secure the body against rotation on a nonmagnetic stand. The legs must move freely. A valid static profile is required. Connect the Xbox, release all controls and check **Inputs**. If H appears, tap and release green A.
+Secure the body against rotation on a nonmagnetic stand. The legs must move freely. A valid static profile is required. Connect the Xbox, release all controls and check **Input devices**. If H appears, tap and release green A.
 
 1. In **Magnetometer → Motor field** select automatic control, confirm the setup and choose **Start automatic motor test**. Stay on that tab. The firmware runs 17 phases, alternating rest with forward, reverse, right and left, first at 84% PWM and then at 52% for verification. A disturbed direction can be repeated. The automatic run is limited to 45 seconds with about 1.4 seconds per powered section.
 2. **Cancel**, board B, a manual override or leaving the tab stops automatic drive. In manual mode use the stick for walking, RT for right and LT for left. Aim for 75–100% while training and 40–65% while verifying. Release the controls to stop manual motion. **Cancel** alone ends a manual measurement.

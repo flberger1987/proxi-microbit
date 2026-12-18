@@ -1,9 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
 cmake_minimum_required(VERSION 3.20.0)
+option(PROXI_STABLE_LAYOUT "Use the slot-relative nRF52833 flash layout" OFF)
+if(PROXI_STABLE_LAYOUT)
+    include(cmake/layout.cmake)
+endif()
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 
 project(imu_orientation)
+if(PROXI_STABLE_LAYOUT)
+    zephyr_linker_sources(ROM_START SORT_KEY 0x9proxi linker/assets.ld)
+endif()
 
 # Build number (auto-incremented by build_flash.sh)
 if(DEFINED BUILD_NUMBER)

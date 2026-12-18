@@ -13,6 +13,7 @@ from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QPixmap
 from PyQt6.QtWidgets import (
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QProgressBar,
     QSizePolicy,
@@ -33,13 +34,16 @@ class IRProbeWidget(QWidget):
         self.history = deque(maxlen=50)
         self.connected = False
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(18, 24, 18, 18)
-        layout.setSpacing(24)
-        side = QVBoxLayout()
-        side.setSpacing(14)
-        layout.addLayout(side, 1)
-        title = Label("IR-Sensoren")
-        title.setStyleSheet("font-size: 23px; font-weight: bold; color: white;")
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        panel = QFrame()
+        panel.setObjectName("surface")
+        side = QVBoxLayout(panel)
+        side.setSpacing(10)
+        side.setContentsMargins(16, 16, 16, 16)
+        layout.addWidget(panel, 1)
+        title = Label("Messung")
+        title.setStyleSheet("font-size: 17px; font-weight: bold; color: white;")
         side.addWidget(title)
         self.mode = Label()
         self.mode.setStyleSheet("color: #42e29a; font-weight: bold; font-size: 14px;")
@@ -61,38 +65,26 @@ class IRProbeWidget(QWidget):
         )
         self.bar.setTextVisible(False)
         side.addWidget(self.bar)
-        style = (
-            "QPushButton {padding:10px; background:#25303b; color:white; border-radius:5px;} "
-            "QPushButton:hover {background:#34475a;} QPushButton:disabled {color:#84909a;}"
-        )
         self.start = Button()
-        self.start.setStyleSheet(
-            style
-            + "QPushButton:enabled {color:#0d1915; background:#42e29a; font-weight:bold;}"
-        )
+        self.start.setProperty("primary",True)
         self.start.clicked.connect(self.begin)
         side.addWidget(self.start)
         self.stop = Button("Aufnahme abbrechen")
-        self.stop.setStyleSheet(style)
         self.stop.clicked.connect(self.cancel)
         side.addWidget(self.stop)
         side.addStretch()
         self.open_btn = Button("Messordner öffnen")
-        self.open_btn.setStyleSheet(style)
         self.open_btn.clicked.connect(self.open_folder)
         side.addWidget(self.open_btn)
-        self.load = Button("Gespeichertes Ergebnis anzeigen")
-        self.load.setStyleSheet(style)
+        self.load = Button("Ergebnis öffnen")
         self.load.clicked.connect(self.browse)
         side.addWidget(self.load)
         self.choice = Combo()
-        self.choice.setStyleSheet("background:#213747;color:white;padding:7px;")
         self.choice.addItems(
             ["Sprungantwort · 40 µs", "Sprungantwort · 10 µs"]
             + [Message("{} Hz · 4 Pulse", format(ir.hz(k), ".0f")) for k in ir.HALVES]
         )
         self.single = Button("Auswahl einmal messen")
-        self.single.setStyleSheet(style)
         self.single.clicked.connect(self.measure_single)
         side.insertWidget(7, self.choice)
         side.insertWidget(8, self.single)
@@ -189,7 +181,7 @@ class IRProbeWidget(QWidget):
         elif not probe:
             self.mode.setText("Normalbetrieb  ·  IRADC")
             self.hint.setText(
-                "Abstand einstellen und „Pegel speichern“ drücken. Jede Messung landet sofort in einer CSV auf dem Mac. Für den späteren Fit „Kurve anpassen“ oder „Laden“ wählen. Jeder Modus hat seine eigene Reihe. Geprüfte Kurven zuerst im RAM testen, dann dauerhaft speichern."
+                "1. Abstand einstellen und „Pegel speichern“ wählen.\n\n2. Für jeden Abstand wiederholen. Der Mac speichert je Modus eine CSV.\n\n3. Kurve anpassen, im RAM testen und erst dann dauerhaft speichern."
             )
         else:
             demo = isinstance(self.receiver.probe, ir.Demo)
@@ -327,7 +319,7 @@ class IRProbeWidget(QWidget):
         self.task.add_done_callback(self.finished)
         self.bar.setValue(0)
         self.pages.setCurrentIndex(0)
-        self.load.setText("Gespeichertes Ergebnis anzeigen")
+        self.load.setText("Ergebnis öffnen")
         self.chart.setLabel("bottom", "Zeit ab Einschalten", units="µs")
         self.chart.setTitle("Letzte Sprungantwort · Rohwerte")
         for line in self.lines.values():
@@ -405,7 +397,7 @@ class IRProbeWidget(QWidget):
             self.pages.setCurrentIndex(0)
             self.pages.setTabVisible(1, False)
             self.detail.clear()
-            self.load.setText("Gespeichertes Ergebnis anzeigen")
+            self.load.setText("Ergebnis öffnen")
             return
         path, _ = QFileDialog.getOpenFileName(
             self,

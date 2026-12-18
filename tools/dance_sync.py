@@ -4,6 +4,7 @@ import csv
 import ctypes
 from datetime import datetime
 from pathlib import Path
+import native
 from statistics import median
 
 from display_text import Message, joined
@@ -11,7 +12,7 @@ from proxi_sounds import library
 from PyQt6.QtCore import QUrl
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = native.DATA
 TITLES = ("Freilauf", "Kehrtwende", "Zielkurs")
 DURATIONS = (73150, 32500, 16000)
 LEAD = 1000
@@ -201,7 +202,7 @@ class Music:
         self.stop()
         self.track = index
         if index in (3, 4):
-            path = ROOT / "tools" / "assets" / "dance" / (TITLES[index - 3] + ".mp3")
+            path = native.TOOLS / "assets" / "dance" / (TITLES[index - 3] + ".mp3")
             self.player.setSource(QUrl.fromLocalFile(str(path)))
 
     def failed(self):

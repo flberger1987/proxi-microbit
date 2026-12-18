@@ -21,6 +21,7 @@
 #include "ir_sensors.h"
 #include "sensors.h"
 #include "audio.h"
+#include "ble_central.h"
 #include "yaw_controller.h"
 
 /* ============================================================================
@@ -178,17 +179,22 @@ static void autonav_thread_fn(void *p1, void *p2, void *p3)
         if (prior != AUTONAV_DISABLED && prior != AUTONAV_BLOCKED && prior != AUTONAV_SURVEYED) {
             struct nav_input in = read_input();
             if (!motor_is_active() || !yaw_controller_is_enabled() ||
-                !robot_is_controller_connected() || fft_busy() || mag_training() ||
+                !robot_is_controller_connected() || (planner.bumper && !ble_central_is_connected()) ||
+                fft_busy() || mag_training() ||
                 !isfinite(runtime_yaw_rate_max) || runtime_yaw_rate_max < 2) {
                 nav_block(&planner, NAV_DRIVER);
             } else {
                 nav_update(&planner, &in, runtime_yaw_rate_max);
             }
-            if (prior != planner.state && !planner.linear && planner.yaw_target == 0)
+            if (planner.pending_pairs == 2 ||
+                (prior != planner.state && !planner.linear && planner.yaw_target == 0))
                 halt();
             float rate = planner.state == AUTONAV_HEADING_HOLD ? cruise_rate(in.heading)
                                                                : planner.yaw_target;
-            yaw_controller_set_target(rate);
+            if (planner.bumper && planner.state == AUTONAV_TURNING)
+                yaw_controller_set_quarter_turn(rate);
+            else
+                yaw_controller_set_target(rate);
             if (planner.linear || rate != 0) {
                 struct motor_cmd cmd = {.linear = planner.linear};
                 if (motor_submit(&cmd)) {
@@ -237,6 +243,37 @@ static void start(bool survey)
     k_mutex_unlock(&autonav_mutex);
 }
 
+/* The HID callback and the 50 ms planner must agree on release versus
+ * transition to forward travel. Handle both under the same mutex. */
+bool autonav_bumper_input(uint16_t buttons, uint16_t pressed, bool deflected)
+{
+    const unsigned mask = XBOX_BTN_LB | XBOX_BTN_RB;
+    uint16_t bumper = buttons & mask;
+    bool conflict = deflected || (buttons & ~mask);
+    k_mutex_lock(&autonav_mutex, K_FOREVER);
+    bool consume = planner.bumper || bumper;
+    if (planner.bumper) {
+        if (conflict || pressed || (!bumper && planner.state == AUTONAV_HEADING_HOLD)) {
+            nav_stop(&planner, NAV_MANUAL);
+            halt();
+        } else if (!bumper) {
+            planner.bumper = BUMPER_TURN_ONLY;
+        }
+    } else if (bumper && (pressed & mask)) {
+        struct nav_input in = read_input();
+        bool available = planner.state == AUTONAV_DISABLED || planner.state == AUTONAV_BLOCKED ||
+                         planner.state == AUTONAV_SURVEYED;
+        halt();
+        nav_stop(&planner, NAV_STOP);
+        if (!conflict && available && in.stopped && motor_is_active() &&
+            robot_is_controller_connected() && !fft_busy() && !mag_training() &&
+            !ir_sensors_is_calibrating())
+            nav_bumper_start(&planner, &in, bumper == XBOX_BTN_LB);
+    }
+    k_mutex_unlock(&autonav_mutex);
+    return consume;
+}
+
 void autonav_enable(void) { start(false); }
 void autonav_survey(void) { start(true); }
 
@@ -259,6 +296,20 @@ enum autonav_state autonav_get_state(void)
     enum autonav_state state = planner.state;
     k_mutex_unlock(&autonav_mutex);
     return state;
+}
+
+char autonav_stop_symbol(void)
+{
+    k_mutex_lock(&autonav_mutex, K_FOREVER);
+    enum nav_reason r = planner.reason;
+    k_mutex_unlock(&autonav_mutex);
+    if (r == NAV_IR_LOST)
+        return 'I';
+    if (r == NAV_MAG_LOST)
+        return 'M';
+    if (r == NAV_NEAR || r == NAV_TOO_CLOSE)
+        return '!';
+    return 'X';
 }
 
 bool autonav_is_enabled(void) { return autonav_get_state() != AUTONAV_DISABLED; }

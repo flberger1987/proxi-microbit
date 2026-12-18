@@ -28,5 +28,6 @@ void ble_output_start_thread(void);
  * @return true if a client has enabled notifications
  */
 bool ble_output_is_enabled(void);
+void ble_output_drop_ota_queue(void);
 
 #endif /* BLE_OUTPUT_H */

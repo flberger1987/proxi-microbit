@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
- * SMP BLE Transport for MCUmgr OTA DFU
+ * Dashboard and OTA transport over the Nordic UART Service
  */
 
 #ifndef SMP_BT_H
@@ -8,16 +8,10 @@
 
 #include <stdbool.h>
 
-/**
- * Initialize BLE and start advertising for MCUmgr
- *
- * This sets up BLE with:
- * - Device name "IMU-Sensor"
- * - SMP service for firmware updates
- * - NUS service for serial data
- *
- * @return 0 on success, negative errno on failure
- */
+struct bt_conn;
+/* NUS LINK? reports the board selector and negotiated peripheral link. */
+void smp_bt_link_info(struct bt_conn *conn, char mode);
+
 int smp_bt_init(void);
 
 /**

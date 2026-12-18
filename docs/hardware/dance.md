@@ -1,6 +1,6 @@
 # Dance and heading control
 
-Open **Dance** in the [telemetry dashboard](../../README.md). The language menu in the top-right corner switches between English and German without interrupting an active tab. The routine names stay the same in both languages.
+Open **Dance** in the [telemetry dashboard](../../README.md). The language menu at the bottom of the sidebar switches between English and German without interrupting an active session. The routine names stay the same in both languages.
 
 | Routine | Tempo | Duration | Movement |
 |---|---:|---:|---|
@@ -18,12 +18,12 @@ Open **Dance** in the [telemetry dashboard](../../README.md). The language menu 
 
 For real motion, use a level floor with space on all sides and slack in any attached cable. Proxi has no rear or drop-off sensors. Leave more than 25 cm clear in front of both sensors for Pendel and at least 40 cm for everything else. A bench stand prevents a heading-controlled turn from making progress.
 
-1. Connect the [Xbox controller](xbox-controller-ble-hid.md). Release the sticks, triggers and buttons. If H appears, tap and release green A. Check both readings in **Live**.
+1. Connect the [Xbox controller](xbox-controller-ble-hid.md). Release the sticks, triggers and buttons. If H appears, tap and release green A. Check both readings in **Overview**.
 2. Select a routine. **Share** on the controller cycles only the first three. For Freilauf and Kehrtwende, select the track directly in the dashboard and leave **Dance** open.
 3. Click **Start on Proxi**, check the area again and click **Area clear · Confirm start** within eight seconds. A rapid double-click does not confirm the start. Alternatively, press and release Xbox Menu twice within 0.6 seconds. The long tracks have a one-second count-in.
 4. To stop, press **Menu** once, **B on the micro:bit**, **Stop dance**, Esc or Space. A manual direction, a stick, a trigger, LB + RB or both stick buttons also stop the routine. Return controls to neutral before requesting movement again.
 
-Changing tabs stops a dashboard-started motion. The three short routines can run independently when started with the Xbox. Long tracks and single turns require the live dashboard. Missing heartbeats, loss of Xbox, blocked clearance, stale heading, conflicting activities or a timing failure can end a run. The controller does not resume a cancelled dance on its own.
+Leaving the Dance page stops a dashboard-started motion. The three short routines can run independently when started with the Xbox. Long tracks and single turns require the live dashboard. Missing heartbeats, loss of Xbox, blocked clearance, stale heading, conflicting activities or a timing failure can end a run. The controller does not resume a cancelled dance on its own.
 
 ## Single turns and step timing
 

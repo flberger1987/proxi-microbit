@@ -27,6 +27,7 @@ int kb_error(void);
 unsigned kb_reports(void);
 unsigned kb_rejected(void);
 bool kb_activated(void);
+void kb_require_neutral(void);
 bool kb_saved(void);
 int kb_display_code(void);
 void kb_yield_scan(void);

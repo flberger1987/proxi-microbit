@@ -100,6 +100,7 @@ bool autonav_is_enabled(void);
  * @return Current state from autonav_state enum
  */
 enum autonav_state autonav_get_state(void);
+char autonav_stop_symbol(void);
 
 /**
  * Trigger manual override
@@ -114,6 +115,9 @@ void autonav_manual_override(void);
  * @param degrees Relative turn amount (+90 for left/CCW, -90 for right/CW, 180 for U-turn)
  */
 void autonav_turn_relative(int16_t degrees);
+
+/* Consume exclusive Xbox bumper gestures, including release while turning. */
+bool autonav_bumper_input(uint16_t buttons, uint16_t pressed, bool deflected);
 
 /**
  * Get the current target heading

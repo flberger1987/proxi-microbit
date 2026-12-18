@@ -9,6 +9,7 @@
 #include "mag_fft.h"
 #include "ble_output.h"
 #include "version.h"
+#include "reset_trace.h"
 #include "sensors.h"
 #include "mag_service.h"
 #include "audio.h"
@@ -55,35 +56,28 @@ static volatile bool nus_notifications_enabled;
 K_THREAD_STACK_DEFINE(ota_workq_stack, OTA_WORKQ_STACK_SIZE);
 static struct k_work_q ota_workq;
 
-/* Double-buffer (ping-pong) for OTA packets
- * This prevents race conditions where a new packet overwrites
- * the buffer before the previous one is processed.
- */
+/* Keep one spare entry for a status query while a flash page is busy.
+ * The Bluetooth callback cannot wait for the worker or reuse its buffer. */
+struct ota_packet {
+    uint16_t length;
+    uint8_t bytes[OTA_MAX_PACKET];
+};
+K_MSGQ_DEFINE(ota_rx, sizeof(struct ota_packet), OTA_RX_WINDOW + 1, 4);
 static struct k_work ota_work;
-static uint8_t ota_packet_buf[2][256];  /* Two buffers */
-static uint16_t ota_packet_len[2];
-static volatile uint8_t ota_write_idx;   /* Buffer being written by BLE callback */
-static volatile uint8_t ota_read_idx;    /* Buffer being read by work handler */
-static K_SEM_DEFINE(ota_buf_sem, 1, 1);  /* Semaphore to signal buffer ready */
+static atomic_t ota_interval_requested;
+
+void ble_output_drop_ota_queue(void)
+{
+    atomic_clear(&ota_interval_requested);
+    k_msgq_purge(&ota_rx);
+}
 
 static void ota_work_handler(struct k_work *work)
 {
     ARG_UNUSED(work);
-
-    /* Process all pending buffers */
-    while (ota_packet_len[ota_read_idx] > 0) {
-        uint8_t idx = ota_read_idx;
-        uint16_t len = ota_packet_len[idx];
-
-        /* Process the packet (this may do flash writes) */
-        ota_process_packet(ota_packet_buf[idx], len);
-
-        /* Mark buffer as processed */
-        ota_packet_len[idx] = 0;
-
-        /* Move to next buffer */
-        ota_read_idx = (ota_read_idx + 1) % 2;
-    }
+    struct ota_packet p;
+    while (!k_msgq_get(&ota_rx, &p, K_NO_WAIT))
+        ota_process_packet(p.bytes, p.length);
 }
 
 /* NUS callbacks */
@@ -92,6 +86,7 @@ static void nus_notif_enabled(bool enabled, void *ctx)
     ARG_UNUSED(ctx);
 
     nus_notifications_enabled = enabled;
+    if (enabled) boot_point_record(BOOT_NOTIFY);
 }
 
 static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, void *ctx)
@@ -102,25 +97,23 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
 
     /* Check for OTA packet (first byte is OTA_MAGIC) */
     if (len > 0 && byte_data[0] == OTA_MAGIC) {
-        dance_cancel();
-        bench_cancel();
-        /* Use ping-pong buffer to avoid race conditions.
-         * Copy to write buffer and submit work. */
-        uint8_t idx = ota_write_idx;
-
-        /* Check if buffer is available (previous packet processed) */
-        if (ota_packet_len[idx] == 0 && len <= sizeof(ota_packet_buf[0])) {
-            memcpy(ota_packet_buf[idx], byte_data, len);
-            ota_packet_len[idx] = len;
-
-            /* Switch to other buffer for next packet */
-            ota_write_idx = (ota_write_idx + 1) % 2;
-
-            /* Submit work to process the packet */
-            k_work_submit_to_queue(&ota_workq, &ota_work);
-        } else {
-            /* Buffer busy - this shouldn't happen if Python waits for ACK */
-            printk("OTA: Buffer busy, dropping packet\n");
+        /* Only the Mac's maintenance connection. A central may decline or
+         * adjust the 15 ms request. Neither controller link is changed. */
+        const size_t manifest = 2 + sizeof(struct ota_init_payload);
+        if (conn && (((len == manifest || len == manifest + 2) && byte_data[1] == OTA_CMD_INIT) ||
+                     (len == manifest && byte_data[1] == OTA_CMD_RESUME) ||
+                     (len == 2 && byte_data[1] == OTA_CMD_BACKUP_REQ) ||
+                     (len == 6 + OTA_BLOCK_SIZE && byte_data[1] == OTA_CMD_TEST)) &&
+            atomic_cas(&ota_interval_requested, 0, 1)) {
+            (void)bt_conn_le_param_update(conn, BT_LE_CONN_PARAM(12, 12, 0, 400));
+        }
+        struct ota_packet p = {.length = len};
+        if (len <= sizeof(p.bytes)) {
+            memcpy(p.bytes, data, len);
+            /* Overflow cannot advance the accepted block number. The sender
+             * recovers from sequence errors or silence via a status query. */
+            if (!k_msgq_put(&ota_rx, &p, K_NO_WAIT))
+                k_work_submit_to_queue(&ota_workq, &ota_work);
         }
         return;
     }
@@ -144,6 +137,15 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
 
     /* Handle commands */
     if (memchr(cmd, 0, len)) return;
+    if (len == 6 && !memcmp(cmd, "PAIR:", 5)) {
+        if (!robot_request_pairing(cmd[5]))
+            bt_nus_send(conn, "PAIR:BUSY\r\n", 11);
+        return;
+    }
+    if (!strcmp(cmd, "LINK?")) {
+        smp_bt_link_info(conn, telemetry_is_enabled() ? 'N' : 'S');
+        return;
+    }
     if (dance_command(conn, cmd)) return;
     if (dance_active() && (!strncmp(cmd,"FFT:",4) || !strcmp(cmd,"MTRAIN"))) {
         const char *busy = cmd[0]=='F' ? "FFT:BUSY\r\n" : "MAG:BUSY\r\n";
@@ -167,10 +169,11 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
         bt_nus_send(conn,ok?"CAL:OK\r\n":"CAL:BUSY\r\n",ok?8:10);
         return;
     }
-    if (!strcmp(cmd,"HID?")) {
+    if (!strcmp(cmd, "HID?") || !strcmp(cmd, "BOOT?")) {
         char status[116];
-        int n=ble_central_status(status,sizeof(status));
-        if(n>0 && n<(int)sizeof(status))bt_nus_send(conn,status,n);
+        int n = cmd[0] == 'B' ? boot_report(status, sizeof(status))
+                              : ble_central_status(status, sizeof(status));
+        if (n > 0 && n < sizeof(status)) bt_nus_send(conn, status, n);
         return;
     }
     if (!strcmp(cmd,"RADAR?")) { autonav_radar_request(); return; }
@@ -190,15 +193,16 @@ static void nus_received(struct bt_conn *conn, const void *data, uint16_t len, v
             bt_nus_send(conn, "CAL:BUSY\r\n", 10);
         }
     } else if (strcmp(cmd, "VER") == 0 || strcmp(cmd, "ver") == 0) {
+        boot_point_record(BOOT_VER);
         /* Send firmware version, slot, and boot info */
         extern uint32_t boot_control_get_firmware_version(uint8_t slot);
         char ver_msg[80];
         uint8_t slot = boot_control_get_active_slot();
         int ver_len = snprintf(ver_msg, sizeof(ver_msg),
-            "VER:%s,SLOT:%c,A:%u,B:%u\r\n",
+            "VER:%s,SLOT:%c,A:%u,B:%u,WIN:%u,WB:%u,STAGE:1\r\n",
             FW_VERSION, slot == 0 ? 'A' : 'B',
             boot_control_get_firmware_version(SLOT_A),
-            boot_control_get_firmware_version(SLOT_B));
+            boot_control_get_firmware_version(SLOT_B), OTA_RX_WINDOW, OTA_WRITE_MAX);
         if (ver_len > 0 && ver_len < sizeof(ver_msg)) bt_nus_send(conn, ver_msg, ver_len);
     } else if (strcmp(cmd, "IMU") == 0 || strcmp(cmd, "imu") == 0) {
         /* Toggle IMU streaming */
