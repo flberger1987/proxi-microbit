@@ -34,7 +34,7 @@ FAULTS = (
 
 
 def build(directory, sanitize=False):
-    if native.FROZEN or native.WINDOWS:
+    if native.FROZEN or native.WINDOWS or (not sanitize and (native.NATIVE / ".use-prebuilt").exists()):
         return native.NATIVE / native.filename("virtual-proxi")
     binary = Path(directory).resolve() / "virtual-proxi"
     subprocess.run(

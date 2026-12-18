@@ -1,6 +1,12 @@
-# Bluetooth OTA review · Builds 47–56
+# Bluetooth OTA review · Builds 47–57
 
 **Scope** · The Python uploader, Nordic UART Service (NUS) handler, firmware transfer and recovery state machine, motor interlocks, boot record and slot selection code. This review covers the local source tree. The installed bootloader was left intact.
+
+## Build 57 first installation
+
+The [initial HEX](../../binaries/proxi-initial.hex) contains the bootloader, application A and a 40-byte v2 boot control record at `0x7C000`. The record includes the declared size, CRC32 and build number of A. The first subsequent backup therefore knows the length of the image. `scripts/check_release.py` decodes that HEX into temporary flash, exercises the firmware with a virtual link, checks a full A readback and stages the other linked binary for the B readback test. This is a simulator test. A real update always needs a higher build number.
+
+The dashboard can open an Xbox or CHERRY pairing window over NUS with `PAIR:X` or `PAIR:K`. Neither command can request a bond deletion. Keep the hardware in a controlled environment. The stable public ID selects a robot and provides no authentication. See the [pairing procedure](xbox-controller-ble-hid.md).
 
 ## Build 56 device selection and reconnect
 
@@ -421,7 +427,7 @@ Each upload uses the capabilities of the application **currently running on the 
 |---|---:|---:|
 | Build 46 or earlier, unknown receivers without a window | 1 | 1 |
 | Build 47 | 2 | 1 |
-| Builds 48–56 advertising WIN:8 | 8 | 4 |
+| Builds 48–57 advertising WIN:8 | 8 | 4 |
 
 Build 48 queues eight packets plus one extra slot for status. A disconnect discards queued messages. The Mac requests the actual acknowledged block number if a write goes unanswered or a sequence error occurs. A matching slot, size, CRC, byte count and valid progress range allow a return to the single-block protocol. A mismatch stops the upload before validation. Backup requests can re-read a missed block. A complete radio disconnect still requires an explicit resume.
 

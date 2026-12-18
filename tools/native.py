@@ -82,7 +82,7 @@ def compile_helper(name, dest, windows=WINDOWS):
 
 
 def library(name):
-    if FROZEN or WINDOWS:
+    if FROZEN or WINDOWS or (NATIVE / ".use-prebuilt").exists():
         path = NATIVE / filename(name)
         if not path.is_file():
             raise FileNotFoundError(

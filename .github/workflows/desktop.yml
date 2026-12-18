@@ -39,6 +39,7 @@ jobs:
         run: |
           ./setup.sh
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - run: python scripts/check_docs.py
       - name: Test device selection, USB guard, pairing and dashboard
         run: python -m unittest discover -s tests -p test_first_run.py
       - run: python -m unittest discover -s tests -p test_bluetooth.py

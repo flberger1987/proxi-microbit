@@ -36,4 +36,9 @@ if ! command -v cc >/dev/null || { [[ "$host" == *darwin ]] && ! xcode-select -p
     export PROXI_USE_ZIG=1
 fi
 "$py" tools/native.py
+if [[ -n "${PROXI_USE_ZIG:-}" ]]; then
+    touch build/desktop/native/.use-prebuilt
+elif [[ -e build/desktop/native/.use-prebuilt ]]; then
+    rm build/desktop/native/.use-prebuilt
+fi
 echo "Ready. Run ./start_dashboard.sh --welcome"

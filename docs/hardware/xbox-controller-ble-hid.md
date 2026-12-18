@@ -2,6 +2,18 @@
 
 Proxi can hold three simultaneous links. It acts as a BLE central for one gamepad and one keyboard, and as a peripheral called **Ozzy** for the dashboard. The keyboard’s three channel keys select stored hosts. Use a spare channel for Proxi so you can switch back to your Mac.
 
+## Pair from the dashboard
+
+Build 57 adds **Settings → Input devices** pairing for both devices. Connect to the real robot over Bluetooth. Put the body on a stable stand with the feet free and release all controls. Stop navigation, measurements and dances. Choose one device at a time.
+
+1. Click **Pair Xbox**, then hold the controller’s small pair button until the Xbox light flashes rapidly. At **H**, press and release Xbox A once. Check for **Input active** and the first report.
+2. Click **Pair keyboard**. At **K**, hold Fn and a free CHERRY channel (F1, F2 or F3) for five seconds. Type all six digits shown on the micro:bit, including leading zeroes, on the CHERRY. Press Enter. Tap and release Esc once to provide a neutral report. Leave the Xbox controls neutral throughout.
+3. Check both panels. A successful request starts discovery. Connection, encryption, subscription and the first input are separate stages. A saved device should reconnect when switched on.
+
+If a button is disabled, check the firmware build, the live link and the current device state. Both buttons stay disabled in the simulator, in P12 mode, when the target is already connected or while motion data is unavailable. The firmware checks its own interlocks before opening a search. A dashboard request never approves key removal. Missing Xbox keys still require the physical recovery gesture below.
+
+![Pairing controls in the offline dashboard. The buttons are disabled in simulation.](../images/controllers.png)
+
 ## Pair an Xbox controller
 
 Use a BLE-capable Xbox Wireless Controller. The intended targets are model 1914 and the Bluetooth-capable 1708 with BLE firmware. See [Microsoft’s firmware announcement](https://news.xbox.com/en-us/2021/09/08/xbox-controller-firmware-update-rolling-out-to-insiders-starting-today/) and the [Bluepad32 model notes](https://github.com/ricardoquesada/bluepad32/blob/main/docs/supported_gamepads.md). The firmware speaks BLE HID. Controllers limited to Bluetooth Classic or proprietary Xbox Wireless need a different connection.

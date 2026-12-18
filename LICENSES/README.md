@@ -1,6 +1,6 @@
 # License scope
 
-Project code without a separate license identifier is available under GPL-3.0-only. See the [GNU GPL version 3](../LICENSE). Existing SPDX notices continue to apply, including Apache-2.0 on the embedded code and simulator adapters. Third-party components retain their own licenses. Proxi and micro:bit are names of their respective products. This community project is independent.
+Project code without a separate license identifier is available under GPL-3.0-only. See the [GNU GPL version 3](../LICENSE). Earlier releases identified the project as Apache-2.0. That grant remains in effect for the versions already released. Existing SPDX notices continue to apply, including Apache-2.0 on the embedded code and simulator adapters. Third-party components retain their own licenses. Proxi and micro:bit are names of their respective products. This community project is independent.
 
 ## Firmware
 
