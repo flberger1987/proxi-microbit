@@ -14,7 +14,7 @@
 |---|---|
 | Try it without hardware | Download the desktop app below and choose **Try the virtual Proxi**. No compiler, Bluetooth device or robot needed. |
 | Put it on a new robot | Use a micro:bit V2 with the supported sensors, a USB data cable and the [first installation guide](docs/first-install.md). The app includes the initial firmware. |
-| Update an existing Proxi | Check the active slot and current build. Use a newer [Bluetooth update](docs/build.md#build-and-update) for the other slot. |
+| Update an existing Proxi | Check the active slot and current build. Use a newer [Bluetooth update](docs/hardware/bluetooth-ota.md#update-the-inactive-slot) for the other slot. |
 | Change the code | Follow the [developer setup](CONTRIBUTING.md). The simulator runs the robot's C logic locally. |
 
 ### Downloads · Build 57 preview

@@ -13,34 +13,11 @@ The tested setup uses nRF Connect SDK 3.4.2, Zephyr 4.4.2 and Zephyr SDK 1.0.1. 
 
 This builds the custom bootloader and both application images, then checks addresses, sizes, version markers and HEX contents. It does not write to a device. The compact profile uses LTO and Zephyr’s experimental split Bluetooth controller. See the [radio timer workaround](hardware/xbox-controller-ble-hid.md#radio-and-reset-diagnostics) before changing SDK versions.
 
-Images are under `imu_orientation/firmware/build/ncs/`. Use `proxi-initial.hex` only for a blank board. It contains the bootloader, slot A and the boot control record. For a Bluetooth update, park Proxi on a stable surface, release the controls, finish calibration, use a stable power source and close the dashboard. The firmware already running on the robot controls the update. **Build 47 and later** lock the drive for a backup or transfer, even with Xbox and CHERRY connected. For build 46 and earlier, first disconnect the controllers. Check the active slot and use the **inactive** slot’s `zephyr/zephyr.bin`. The two binaries have different link addresses.
+Images are under `imu_orientation/firmware/build/ncs/`. The combined `proxi-initial.hex` contains the bootloader, slot A and the boot control record. Use it for [first installation](first-install.md). The two `zephyr.bin` files are linked for different slots.
 
-```bash
-# Read the active slot and run an optional link-only test on build 47 or later
-.venv/bin/python tools/ota_upload.py --status
-.venv/bin/python tools/ota_upload.py --benchmark 128
-.venv/bin/python tools/ota_upload.py --backup
-# Example only when slot A is active
-.venv/bin/python tools/ota_upload.py imu_orientation/firmware/build/ncs/B/zephyr/zephyr.bin
-```
+For an existing robot, follow the [Bluetooth update procedure](hardware/bluetooth-ota.md). It covers target selection, automatic backups, staging and recovery. See the [archived measurements](archive/bluetooth-ota-47-56.md) for previous transfer speeds, timing and linker experiments.
 
-The Mac automatically limits the number of unconfirmed blocks to the receiver's capacity. The current uploader supports two in flight when upgrading from build 47 and up to eight on builds 48 through 57. Use `--window 1` for the original one-at-a-time behavior. See [Bluetooth transfer speed](hardware/bluetooth-ota.md#transfer-speed-in-build-48) for timing, recovery and repeatable benchmarks.
-
-Build 55 measures startup on the board from application entry, excluding the bootloader. Open **Input devices** or use `--status` for the recorded times. Before activation the receiver compares the entire image in flash with the CRC32 sent at initialization, including unchanged pages. See the [boot timings, reconnect results and readback verification](hardware/bluetooth-ota.md#build-55-boot-time-and-image-verification).
-
-Build 54 starts Bluetooth without waiting for the LED version scroll. The checkmark and short build label appear while the main loop runs. See the [startup and reconnect comparison](hardware/bluetooth-ota.md#build-54-startup-and-reconnect-measurement).
-
-Build 53 changes the wink on Xbox B. See the [small-update measurement](hardware/bluetooth-ota.md#build-53-small-update-measurement) for the comparison with build 52.
-
-Build 52 groups version data, frequently edited code and constant tables to limit the number of pages rewritten for small changes. See the [linker layout and measurements](hardware/bluetooth-ota.md#build-52-stable-flash-layout). The first migration can change every page.
-
-Build 51 keeps 256-byte writes as the default. A build 51 receiver can test 384 or 512 bytes with `--flash-batch`. The separate `--stage-only` option verifies the new image without requesting a reboot and replaces the previous inactive fallback. A build 50 receiver cannot use either feature until upgraded and restarted. See the [batch comparison and activation procedure](hardware/bluetooth-ota.md#build-51-flash-batches-and-deferred-activation).
-
-Build 50 compares pages before erasing them and writes in batches of up to 256 bytes. See the [measured comparison and receiver repair](hardware/bluetooth-ota.md#build-50-update-and-two-axis-control) for the timing breakdown.
-
-Use a higher build number for an upgrade. Check the running version and slot again after reboot. See the [Bluetooth OTA review](hardware/bluetooth-ota.md) for the transfer sequence, recovery and remaining risks.
-
-The uploader checks the active slot and the image reset vector. `--resume BLOCK` uses the checkpoint confirmed by the device. After reset the last full 128-block checkpoint or completed final block determines the resume position. Without a matching checkpoint, start a new transfer. The legacy `build_flash.sh` requires a separate Zephyr workspace. Its `flash` command erases the entire chip, including bonds, profiles and settings.
+## Flash layout
 
 | Flash addresses, end exclusive | Purpose | Size |
 |---|---|---:|

@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-/* Build number (set by CMake from build_flash.sh) */
+/* Build number supplied by build_ncs.sh through CMake */
 #ifndef BUILD_NUMBER
 #define BUILD_NUMBER 0
 #endif

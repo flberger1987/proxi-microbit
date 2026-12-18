@@ -6,7 +6,7 @@
 
 Use a KOSMOS Proxi 620585 and a BBC micro:bit **V2** with an LSM303AGR. Check [wiring and sensor support](hardware/kosmos-proxi.md). A V1 board is incompatible. The USB installer checks the micro:bit generation. It cannot identify the robot wiring or sensor variant.
 
-**The first-install image overwrites the program on the board.** Keep a copy of the previous project. Assume pairings and profiles may be lost. For an existing Proxi, use the [inactive-slot update procedure](build.md#build-and-update).
+**The first-install image overwrites the program on the board.** Keep a copy of the previous project. Assume pairings and profiles may be lost. For an existing Proxi, use the [inactive-slot update procedure](hardware/bluetooth-ota.md#update-the-inactive-slot).
 
 1. Switch off the robot and disconnect motor power. Use a USB cable that carries data. Connect only one micro:bit. Leave both buttons released.
 2. Start the extracted app and choose **Set up a micro:bit via USB**. The same tool appears in **Settings → USB setup** in hardware mode. If Bluetooth is active, stop the scan or disconnect in **Bluetooth** first. Hardware functions are disabled in simulation.

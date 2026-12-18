@@ -43,9 +43,9 @@ The **Bluetooth** and **USB setup** buttons stay disabled in simulation. Navigat
 
 ## Bluetooth connection manager
 
-Open **Bluetooth** under **Settings** in the live dashboard. Starting with build 56, the Mac remembers the confirmed Proxi ID and reconnects to that board even when the OS changes its Bluetooth identifier. To switch robots, stop the search or disconnect, click **Scan**, choose a device and click **Connect selected**. **Forget Proxi** clears just the local selection. The automatic connection preference is saved on this Mac.
+Open **Bluetooth** under **Settings** in the live dashboard. Starting with build 56, the dashboard remembers the confirmed Proxi ID and reconnects to that board even when the OS changes its Bluetooth identifier. To switch robots, stop the search or disconnect, click **Scan**, choose a device and click **Connect selected**. **Forget Proxi** clears just the local selection. The automatic connection preference is saved on this computer.
 
-The ID is public and stable. Nearby observers can recognize the robot. It provides no authentication. See the [radio roles, parameters and offline verification](hardware/bluetooth-ota.md#build-56-device-selection-and-reconnect).
+The ID is public and stable. Nearby observers can recognize the robot. It provides no authentication. See the [radio roles and reconnect behavior](hardware/bluetooth-ota.md#device-selection-and-reconnect).
 
 ![Input devices and controller mappings in the simulation](images/controllers.png)
 

@@ -38,6 +38,22 @@ If local policy prevents running scripts, use an approved development environmen
 3. Restart the app, switch languages and check the same page. Run the tests below. For a firmware change start in `imu_orientation/firmware/src/nav_core.c` and add a deterministic case to `tests/test_navigation.c` or `tests/test_virtual.py`.
 4. Send a focused pull request with the observed behavior, what changed and how you tested it. Mark simulation and hardware results separately. For a hardware report include board revision, firmware build, active slot, controller model and test conditions. Omit IDs, private keys, passkeys and raw flash backups.
 
+## Privacy and secret scanning
+
+Before the first commit in this checkout, check both `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`. To keep your personal email out of new commits, copy your [GitHub-provided noreply address](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) into `git config --local user.email "YOUR_NOREPLY_ADDRESS"`. Your Git display name remains visible.
+
+Review `git diff --cached`. Keep real device IDs, Bluetooth traces, passkeys, backups and personal measurements out of shared test fixtures. Use synthetic values in examples. Ignore rules apply only to untracked files.
+
+The [secret scan workflow](.github/workflows/secret-scan.yml) runs [Gitleaks](https://github.com/gitleaks/gitleaks) on pushes, pull requests and manual runs. It checks all fetched history, including merge changes. Findings fail the check. Logs report the rule, commit, file and line with secret values redacted. This scan runs after a push and does not detect every type of personal information.
+
+With Gitleaks installed, check your staged changes locally before committing.
+
+```bash
+gitleaks git --staged --redact=100 .
+```
+
+If a real credential has been published, revoke or rotate it immediately. Report the location privately without including the value.
+
 ## Where the code lives
 
 | Path | Responsibility |

@@ -12,7 +12,7 @@ if(PROXI_STABLE_LAYOUT)
     zephyr_linker_sources(ROM_START SORT_KEY 0x9proxi linker/assets.ld)
 endif()
 
-# Build number (auto-incremented by build_flash.sh)
+# build_ncs.sh passes the same build number to both linked images.
 if(DEFINED BUILD_NUMBER)
     target_compile_definitions(app PRIVATE BUILD_NUMBER=${BUILD_NUMBER})
     message(STATUS "Build number: ${BUILD_NUMBER}")
